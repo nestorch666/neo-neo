@@ -3,10 +3,13 @@ const svg = (p) => `<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" s
 
 export const UPGRADES = [
   {
-    id: 'triple', name: 'Disparo Triple', tag: 'ARMA', color: '#00f0ff', max: 3, weight: 1.4,
+    // Peso 1.0 (antes 1.4) y -20 % de daño por bala: sigue siendo fuerte, pero ya no es obligatoria
+    id: 'triple', name: 'Disparo Triple', tag: 'ARMA', color: '#00f0ff', max: 3, weight: 1.0,
     icon: svg('<path d="M24 42V8M24 8l-6 7M24 8l6 7"/><path d="M14 42L7 13M7 13l-1 9M7 13l7 5"/><path d="M34 42l7-29M41 13l-7 5M41 13l1 9"/>'),
-    desc: (lv) => (lv === 1 ? 'Disparas <b>3 proyectiles</b> en abanico.' : `+2 proyectiles por ráfaga (<b>${1 + 2 * lv}</b> en total).`),
-    apply: (p, lv) => { p.multishot = 1 + 2 * lv; },
+    desc: (lv) => (lv === 1
+      ? 'Disparas <b>3 proyectiles</b> en abanico, con <b>-20%</b> de daño cada uno.'
+      : `+2 proyectiles por ráfaga (<b>${1 + 2 * lv}</b> en total, -20% de daño cada uno).`),
+    apply: (p, lv) => { p.multishot = 1 + 2 * lv; p.spreadDmg = 0.8; },
   },
   {
     id: 'orbital', name: 'Escudos Orbitales', tag: 'DEFENSA', color: '#ffe600', max: 5, weight: 1.3,
@@ -71,20 +74,20 @@ export const UPGRADES = [
   {
     id: 'thrusters', name: 'Propulsores Iónicos', tag: 'MOVILIDAD', color: '#00ffa3', max: 4, weight: 0.8,
     icon: svg('<path d="M24 6l8 20h-16z"/><path d="M18 32l-3 10M24 32v12M30 32l3 10"/>'),
-    desc: () => '+10% de velocidad y el <b>dash</b> se recarga un 15% más rápido.',
-    apply: (p, lv) => { p.speed = (p.baseSpeed || 330) * (1 + 0.1 * lv); p.dashMax = 1.4 * Math.pow(0.85, lv); },
+    desc: (lv) => `+10% de velocidad, dash un 15% más rápido y el dash deja una <b>estela de plasma</b> que daña (<b>${10 * lv}</b> por toque).`,
+    apply: (p, lv) => { p.speed = (p.baseSpeed || 330) * (1 + 0.1 * lv); p.dashMax = 1.4 * Math.pow(0.85, lv); p.trailLv = lv; },
   },
   {
     id: 'magnet', name: 'Imán Cuántico', tag: 'UTILIDAD', color: '#4dd2ff', max: 3, weight: 0.7,
     icon: svg('<path d="M12 8v16a12 12 0 0 0 24 0V8"/><path d="M12 8h7v16a5 5 0 0 0 10 0V8h7"/>'),
-    desc: (lv) => `+60% de radio de atracción de gemas (total <b>+${lv * 60}%</b>).`,
-    apply: (p, lv) => { p.magnet = (p.baseMagnet || 130) * (1 + 0.6 * lv); },
+    desc: (lv) => `+60% de radio de atracción de gemas y <b>+10% de experiencia</b> (total <b>+${lv * 60}%</b> radio · <b>+${lv * 10}%</b> XP).`,
+    apply: (p, lv) => { p.magnet = (p.baseMagnet || 130) * (1 + 0.6 * lv); p.xpMult = 1 + 0.1 * lv; },
   },
   {
     id: 'nano', name: 'Nanorreparación', tag: 'DEFENSA', color: '#39ff14', max: 4, weight: 0.8,
     icon: svg('<path d="M24 42s-16-9-16-21a9 9 0 0 1 16-5 9 9 0 0 1 16 5c0 12-16 21-16 21z"/><path d="M24 18v12M18 24h12"/>'),
-    desc: () => '+20 de integridad máxima y <b>reparación total</b>.',
-    apply: (p, lv) => { p.maxHp = (p.baseHp || 100) + 20 * lv; p.hp = p.maxHp; },
+    desc: (lv) => `+20 de integridad máxima, <b>reparación total</b> y regeneras <b>${(0.5 * lv).toFixed(1).replace('.0', '')}</b> por segundo.`,
+    apply: (p, lv) => { p.maxHp = (p.baseHp || 100) + 20 * lv; p.hp = p.maxHp; p.regen = 0.5 * lv; },
   },
 ];
 

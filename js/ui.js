@@ -10,6 +10,7 @@ const IDS = [
   'dash-fill', 'dash-bar', 'upg-icons', 'banner', 'banner-title', 'banner-sub', 'cards', 'lu-level',
   'screen-menu', 'screen-levelup', 'screen-pause', 'screen-over', 'menu-best', 'btn-mute', 'btn-aim', 'aim-label',
   'damage-flash', 'btn-dash-touch', 'btn-ult-touch', 'ult-hud', 'ult-fill', 'ult-label',
+  'btn-reroll', 'reroll-count',
   'ship-select', 'unlock-toast', 'ut-ship', 'ut-name', 'ut-title', 'over-title', 'over-stats', 'over-record', 'over-score', 'over-upg',
 ];
 
@@ -196,6 +197,8 @@ export class UI {
     this.onPick = onPick;
     this.cardsReady = false;
     this.el['lu-level'].textContent = String(levelNum);
+    this.el['reroll-count'].textContent = String(p.rerolls);
+    this.el['btn-reroll'].disabled = p.rerolls <= 0;
     this.el.cards.innerHTML = choices.map((u, i) => {
       const cur = p.upg[u.id] || 0;
       const next = cur + 1;

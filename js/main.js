@@ -11,6 +11,10 @@ const ARENA = { w: 2400, h: 1600 };
 // Experiencia necesaria para pasar del nivel L al L+1 (curva cuadrática empinada)
 // Nv2: 19 · Nv5: 190 acumulada · Nv10: ~1.200 · Nv15: ~3.600 (antes Nv10 costaba ~450)
 const xpFor = (L) => Math.round(10 + 6 * L + 3 * L * L);
+// Multiplicador de vida de los enemigos por oleada: 1.18^(n-1)
+// Ol.3: x1,39 · Ol.5: x1,94 · Ol.7: x2,70 · Ol.10: x4,43 · Ol.15: x10,1
+const HP_GROWTH = 1.18;
+const hpMultFor = (n) => Math.pow(HP_GROWTH, n - 1);
 
 // Enemigos base (oleada 1) y enemigos que se desbloquean uno por oleada
 // (los Fractal/divisores son escasos: con autoapuntado se acumulaban)
@@ -18,8 +22,49 @@ const BASE_MIX = { fast: 0.46, splitter: 0.1, shooter: 0.22, tank: 0.12 };
 // Habilidad definitiva: carga por gema (por punto de XP) y por eliminación
 const ULT_PER_XP = 0.1, ULT_PER_KILL = 0.3, ULT_PER_BOSS = 12;
 const LASER_TIME = 2.5, LASER_DPS = 320, LASER_WIDTH = 34;
-const NEW_TYPES = [[2, 'sniper', 0.12], [3, 'kamikaze', 0.14], [4, 'support', 0.06], [5, 'phase', 0.12], [6, 'vortex', 0.05]];
+// Nunca en una oleada de jefe: el jefe examina lo aprendido, no enseña nada nuevo
+const NEW_TYPES = [[2, 'sniper', 0.12], [4, 'kamikaze', 0.14], [5, 'support', 0.06], [6, 'phase', 0.12], [8, 'vortex', 0.05]];
+// Calendario por actos: jefe en la oleada 3 y después cada 4 (7, 11, 15...)
+//   acto = enseñar → enseñar → combinar → JEFE
+const isBossWave = (n) => n === 3 || (n >= 7 && (n - 3) % 4 === 0);
+// Escolta temática de cada jefe (complementa su pregunta sin tapar sus avisos)
+const BOSS_ESCORT = {
+  core: { fast: 0.75, splitter: 0.25 },  // Hipernúcleo: presión de movimiento, sin más balas
+  twins: { fast: 0.6, kamikaze: 0.4 },   // Gemelos: Detonadores que puedes llevar hasta ellos
+};
+const BOSS_LULL = 2; // s sin generar enemigos tras un cambio de fase del jefe
+// Escolta por fase del jefe (enemigos/s): fase 1 = duelo puro, fase 2 = entra poco a poco, fase 3 = examen
+const ESCORT_RATE = [0, 0, 0.45, 0.9];
+// Forma de una oleada normal: subida (0-70 %) → PICO (ritmo final ×1,5 + enjambre) → RESPIRO (últimos s sin apariciones)
+const WAVE_SURGE_AT = 0.7;
+const WAVE_SURGE_MULT = 1.5;
+const WAVE_LULL = 3;
+const WAVE_RATE_COMP = 1.2; // compensa la menor duración (45 s → 32-33 s)
+const WAVE_BREAK = 2;       // pausa entre oleadas normales (antes 3 s)
+// Tipos de oleada (desde la 4). Cada uno hace una pregunta distinta al jugador.
+//   rate/max: multiplicadores sobre el ritmo y el tope de la oleada normal.
+//   La XP por segundo queda parecida: Enjambre = muchos de 1 XP; Asedio = pocos de 3-6 XP.
+const WAVE_KINDS = {
+  assault: { name: 'ASALTO', hint: 'LA INTENSIDAD AUMENTA', dur: 32, rate: 1, max: 1 },
+  swarm: {
+    name: 'ENJAMBRE', hint: 'UN MAR DE DARDOS · NO DEJES DE MOVERTE', dur: 25, rate: 1.8, max: 1.3,
+    mix: { fast: 0.85, splitter: 0.15 }, swarmEvery: [5, 7],
+  },
+  siege: {
+    name: 'ASEDIO', hint: 'POCOS PERO DUROS · ELIGE TUS OBJETIVOS', dur: 38, rate: 0.55, max: 0.6,
+    mix: { tank: 0.35, shooter: 0.3, sniper: 0.15, splitter: 0.1, support: 0.06 },
+    fallback: ['tank', 'shooter'], noSwarms: true, xpMult: 1.5, // objetivos duros = más XP por enemigo
+  },
+};
+const BOSS_ENTRY_DELAY = 1.5; // s tras la pausa entre oleadas antes de que aparezca el jefe (arena ya purgada)
 const COMBO_WINDOW = 2.6;
+// Auto-apuntado: radio, amenaza inmediata, umbral de cambio (histéresis 30 %) y pesos por tipo
+const AIM_RANGE = 700, AIM_THREAT = 160, AIM_SWITCH = 0.7;
+const AIM_W = { support: 3, sniperAim: 3, sniper: 1.8, boss: 1.5 };
+// Rerolls de la pantalla de nivel: 2 al empezar, +1 por jefe derrotado
+const REROLLS_START = 2;
+// Estela de plasma del dash (Propulsores Iónicos)
+const TRAIL_LIFE = 0.6, TRAIL_R = 18, TRAIL_DMG = 10, TRAIL_TICK = 0.25;
 const PLAYER_COLOR = '#00f0ff';
 
 function createPlayer(shipId) {
@@ -37,6 +82,9 @@ function createPlayer(shipId) {
     orbitals: 0, orbSpeed: 3, orbAngle: 0, chain: 0, droneCount: 0, drones: [],
     bounce: 0, explosive: 0, missiles: 0, missileCd: 1.5, nova: 0, novaCd: 1,
     upg: {}, dashHit: new Set(),
+    // mejora 4: daño por bala del abanico, XP extra (Imán), regeneración (Nano), estela del dash (Propulsores)
+    spreadDmg: 1, xpMult: 1, regen: 0, trailLv: 0, trail: [], trailT: 0,
+    rerolls: REROLLS_START,
   };
   applyShip(p, shipId); // estadísticas base según la nave elegida
   return p;
@@ -109,6 +157,7 @@ class Game {
       else if (k === 'KeyQ') this.toggleAim();
       else if (k === 'Escape' || k === 'KeyP') this.togglePause();
       else if (this.state === 'levelup' && /^(Digit|Numpad)[123]$/.test(k)) this.ui.pickCard(+k.slice(-1) - 1);
+      else if (this.state === 'levelup' && k === 'KeyR') this.rerollLevelUp();
       else if (this.state === 'over' && (k === 'Enter' || k === 'KeyR')) this.startGame();
       else if (this.state === 'menu' && k === 'Enter') this.startGame();
     });
@@ -138,6 +187,7 @@ class Game {
     on('btn-mute', () => this.toggleMute());
     on('btn-aim', () => this.toggleAim());
     on('btn-pause', () => this.togglePause());
+    on('btn-reroll', () => this.rerollLevelUp());
     // Botón escondido del menú (◆ abajo a la izquierda): desbloquea todas las naves para probarlas
     on('btn-secret', () => {
       progress.unlockAll();
@@ -431,6 +481,7 @@ class Game {
     this.player = createPlayer(this.shipId);
     this.enemies = []; this.bullets = []; this.enemyBullets = []; this.gems = []; this.warps = []; this.missiles = [];
     this.bossGroup = null; this.vortices = []; this.introType = null;
+    this.wavePlan = {}; // orden de los tipos de oleada de cada acto (se baraja por partida)
     this.runId = (this.runId || 0) + 1; // invalida banners programados de partidas anteriores
     this.fx.clear();
     this.cam = { x: this.player.x, y: this.player.y };
@@ -550,6 +601,38 @@ class Game {
     return best;
   }
 
+  // Peso de prioridad para el auto-apuntado (mayor = más prioritario)
+  aimWeight(e) {
+    if (e.type === 'support') return AIM_W.support;
+    if (e.type === 'sniper') return e.state === 'aim' ? AIM_W.sniperAim : AIM_W.sniper;
+    if (e.isBoss) return AIM_W.boss;
+    return 1;
+  }
+
+  // Auto-apuntado inteligente:
+  // 1) amenaza inmediata (< AIM_THREAT) -> el más cercano, siempre
+  // 2) si no, nota = distancia / peso del tipo (gana la menor)
+  // 3) histéresis: se mantiene el objetivo salvo que otro sea >= 30 % mejor
+  pickTarget(p) {
+    let near = null, nd = AIM_RANGE * AIM_RANGE;
+    let best = null, bs = Infinity;
+    for (const e of this.enemies) {
+      if (!e.active) continue;
+      const d2 = dist2(p.x, p.y, e.x, e.y);
+      if (d2 >= AIM_RANGE * AIM_RANGE) continue;
+      if (d2 < nd) { nd = d2; near = e; }
+      const s = Math.sqrt(d2) / this.aimWeight(e);
+      if (s < bs) { bs = s; best = e; }
+    }
+    if (near && nd < AIM_THREAT * AIM_THREAT) return (p.lock = near);
+    const L = p.lock;
+    if (L && L.active && dist2(p.x, p.y, L.x, L.y) < AIM_RANGE * AIM_RANGE && best !== L) {
+      const ls = Math.hypot(L.x - p.x, L.y - p.y) / this.aimWeight(L);
+      if (bs > ls * AIM_SWITCH) return L;
+    }
+    return (p.lock = best);
+  }
+
   readInput() {
     if (this.demo) return this.aiInput();
     const K = this.keys;
@@ -614,6 +697,7 @@ class Game {
 
     p.inv = Math.max(0, p.inv - dt);
     p.dashCd = Math.max(0, p.dashCd - dt);
+    if (p.regen > 0 && p.hp < p.maxHp) p.hp = Math.min(p.maxHp, p.hp + p.regen * dt); // Nanorreparación
 
     // Pozo gravitacional: atrae la nave y reduce su movilidad (el dash lo ignora)
     p.slow = 0;
@@ -638,6 +722,11 @@ class Game {
         p.ghostT = 0.018;
         const hue = Math.random() < 0.5 ? p.color : '#ff2bd6';
         this.fx.ghost(p.x, p.y, p.angle, hue, p.r / 13 * 1.05, p.ship);
+      }
+      // Propulsores Iónicos: el dash va soltando puntos de una estela que daña
+      if (p.trailLv > 0) {
+        p.trailT -= dt;
+        if (p.trailT <= 0) { p.trailT = 0.025; p.trail.push({ x: p.x, y: p.y, t: TRAIL_LIFE }); }
       }
       // TITÁN: el dash embiste, daña y aparta a los enemigos que atraviesa
       if (p.dashRam) {
@@ -676,7 +765,7 @@ class Game {
       p.aim = Math.atan2(m.y - p.y, m.x - p.x);
       p.target = m;
     } else {
-      const e = this.nearestEnemy(p.x, p.y, 700);
+      const e = this.pickTarget(p);
       if (e) { p.aim = Math.atan2(e.y - p.y, e.x - p.x); p.target = e; }
       else if (il > 0.1) p.aim = Math.atan2(iy, ix);
     }
@@ -705,13 +794,15 @@ class Game {
       const mx = p.x + Math.cos(p.aim) * 18, my = p.y + Math.sin(p.aim) * 18;
       for (let i = 0; i < n; i++) {
         const a = p.aim + (n > 1 ? -spread / 2 + (spread * i) / (n - 1) : 0) + rand(-0.025, 0.025);
-        this.spawnBullet(mx, my, a, p.bulletSpeed, p.dmg * p.dmgMult, p.bulletColor, p.pierce, true);
+        this.spawnBullet(mx, my, a, p.bulletSpeed, p.dmg * p.dmgMult * (n > 1 ? p.spreadDmg : 1), p.bulletColor, p.pierce, true);
       }
       this.fx.spark(mx, my, { count: 3, angle: p.aim, spread: 0.7, speed: 420, color: '#ffffff', life: 0.12, size: 1.5 });
       this.fx.flash(mx, my, 14, p.color, 0.06);
       p.vx -= Math.cos(p.aim) * 14; p.vy -= Math.sin(p.aim) * 14; // retroceso
       this.audio.shoot(1);
     }
+
+    this.updateTrail(dt);
 
     // Escudos orbitales
     p.orbAngle += dt * p.orbSpeed;
@@ -791,6 +882,42 @@ class Game {
         }
       }
     }
+  }
+
+  // Estela de plasma: cada enemigo que la toca recibe daño, como mucho cada TRAIL_TICK s
+  updateTrail(dt) {
+    const p = this.player;
+    if (!p.trail.length) return;
+    for (const q of p.trail) q.t -= dt;
+    p.trail = p.trail.filter((q) => q.t > 0);
+    const dmg = TRAIL_DMG * p.trailLv * p.dmgMult;
+    for (const e of this.enemies) {
+      if (!e.active || this.time - (e.trailHitT ?? -9) < TRAIL_TICK) continue;
+      for (const q of p.trail) {
+        const rr = e.r + TRAIL_R;
+        if (dist2(e.x, e.y, q.x, q.y) < rr * rr) {
+          e.trailHitT = this.time;
+          this.damageEnemy(e, dmg, { color: '#00ffa3' });
+          this.fx.spark(e.x, e.y, { count: 4, color: '#00ffa3', speed: 180, life: 0.25 });
+          break;
+        }
+      }
+    }
+  }
+
+  drawTrail(c, t) {
+    const tr = this.player.trail;
+    if (!tr.length) return;
+    for (const q of tr) {
+      const k = q.t / TRAIL_LIFE;
+      c.globalAlpha = 0.35 * k;
+      c.beginPath(); c.arc(q.x, q.y, TRAIL_R * (0.7 + 0.3 * Math.sin(t * 20 + q.x)), 0, TAU);
+      c.fillStyle = '#00ffa3'; c.fill();
+      c.globalAlpha = 0.7 * k;
+      c.beginPath(); c.arc(q.x, q.y, TRAIL_R * 0.35, 0, TAU);
+      c.fillStyle = '#d9fff0'; c.fill();
+    }
+    c.globalAlpha = 1;
   }
 
   spawnBullet(x, y, a, speed, dmg, color, pierce = 0, main = true, r = 4) {
@@ -1072,6 +1199,7 @@ class Game {
   // ===================== Enemigos =====================
   spawnEnemy(type, x, y, opts = {}) {
     const e = new Enemy(type, x, y, { hpMult: this.hpMult, ...opts });
+    if (this.wd && this.wd.xpMult) e.xp = Math.round(e.xp * this.wd.xpMult); // p. ej. Asedio ×1,5
     this.enemies.push(e);
     return e;
   }
@@ -1095,6 +1223,16 @@ class Game {
     const cy = clamp(p.y + Math.sin(a) * 650, 80, ARENA.h - 80);
     const n = 5 + Math.min(6, this.wave);
     for (let i = 0; i < n; i++) this.spawnEnemy('fast', cx + rand(-70, 70), cy + rand(-70, 70));
+  }
+
+  // Pico del Asedio: una fila de 3 Bastiones que avanza desde un lado (rodéala o atraviésala con el dash)
+  spawnWall() {
+    const p = this.player;
+    const a = rand(TAU), perp = a + Math.PI / 2;
+    const cx = p.x + Math.cos(a) * 620, cy = p.y + Math.sin(a) * 620;
+    for (let i = -1; i <= 1; i++) {
+      this.spawnEnemy('tank', clamp(cx + Math.cos(perp) * i * 80, 80, ARENA.w - 80), clamp(cy + Math.sin(perp) * i * 80, 80, ARENA.h - 80));
+    }
   }
 
   updateEnemies(dt) {
@@ -1280,8 +1418,9 @@ class Game {
     if (!this.demo) this.audio.setMusic('boss');
   }
 
-  // 1 = primer jefe (oleada 3), 2 = segundo (oleada 6)...
-  bossIndex(wave = this.wave) { return Math.max(1, Math.round(wave / 3)); }
+  // 1 = primer jefe (oleada 3), 2 = segundo (oleada 7), 3 = tercero (oleada 11)...
+  // Impar = Hipernúcleo, par = Gemelos (hasta que exista un tercer jefe en la rotación)
+  bossIndex(wave = this.wave) { return wave < 7 ? 1 : Math.floor((wave - 3) / 4) + 1; }
 
   startBossDeath(b) {
     if (b.dying > 0) return;
@@ -1354,7 +1493,11 @@ class Game {
       this.ui.banner('JEFE DERROTADO', `+${total.toLocaleString('es-ES')} PUNTOS · ¡SIGUE SOBREVIVIENDO!`, 'gold');
     }
     this.bossGroup = null;
-    if (!this.demo) this.audio.setMusic('normal');
+    this.player.rerolls++; // recompensa: +1 reroll por jefe derrotado
+    if (!this.demo) {
+      this.audio.setMusic('normal');
+      this.fx.text(this.player.x, this.player.y - 60, '+1 REROLL', { color: '#ffe600', size: 16, crit: true, life: 1.6, vy: -30 });
+    }
     // Desbloqueos: primer jefe -> TITÁN · Gemelos Binarios -> TECNOMANTE
     this.unlockShip(g && g.twins ? 'techno' : 'titan');
     this.startWave(this.wave + 1, 4.5);
@@ -1371,11 +1514,46 @@ class Game {
       mix[type] = weight * (n === w ? 1.6 : 1); // el recién llegado aparece más a menudo
       if (n === w) intro = type;
     }
-    if (n % 3 === 0) { delete mix.tank; return { boss: true, rate0: 0.6, rate1: 0.6, mix, max: 24, intro }; }
-    if (n === 1) return { dur: 40, rate0: 1.0, rate1: 2.2, mix, max: 55, intro };
-    if (n === 2) return { dur: 45, rate0: 1.6, rate1: 3.0, mix, max: 75, intro };
+    if (isBossWave(n)) {
+      const escort = BOSS_ESCORT[this.bossIndex(n) % 2 === 0 ? 'twins' : 'core'];
+      return { boss: true, mix: { ...escort }, max: 24, intro: null }; // ritmo de escolta: ESCORT_RATE
+    }
+    // Oleadas cortas con forma de pico + respiro (ver updateWaves). Los ritmos de la 2+ van ×1,2
+    // (WAVE_RATE_COMP) para generar ~el mismo número de enemigos (y de XP) que con 45 s.
+    if (n === 1) return { kind: 'assault', dur: 35, rate0: 1.0, rate1: 2.2, mix, max: 55, intro };
+    const c = WAVE_RATE_COMP;
+    if (n === 2) return { kind: 'assault', dur: 33, rate0: 1.6 * c, rate1: 3.0 * c, mix, max: 75, intro };
     const k = n - 3;
-    return { dur: 45, rate0: 1.8 + k * 0.25, rate1: 3.2 + k * 0.35, mix, max: 85 + k * 8, intro };
+    // Desde la oleada 7, algo más de densidad (sin pasar de 150 vivos por rendimiento)
+    const late = Math.max(0, n - 6);
+    // Tipo de oleada: cambia la mezcla, la duración, el ritmo y el pico (WAVE_KINDS)
+    const kind = this.waveKind(n), K = WAVE_KINDS[kind];
+    let kmix = mix;
+    if (kind !== 'assault') {
+      kmix = {};
+      for (const [type, w] of Object.entries(K.mix)) if (type in mix) kmix[type] = w;
+      if (intro) kmix[intro] = mix[intro]; // el recién llegado siempre aparece (con su peso ×1,6)
+    }
+    return {
+      kind, dur: K.dur, mix: kmix, intro, fallback: K.fallback, xpMult: K.xpMult,
+      rate0: (1.8 + k * 0.25) * c * K.rate, rate1: (3.2 + k * 0.35 + late * 0.1) * c * K.rate,
+      max: Math.min(150, Math.round((85 + k * 8 + late * 4) * K.max)),
+    };
+  }
+
+  // Cada acto (3 oleadas normales entre jefes, desde la 4) baraja una bolsa con los tres tipos:
+  // nunca se repite tipo dentro de un acto y el orden cambia en cada partida.
+  // Oleadas 1-2: siempre Asalto (aprendizaje).
+  waveKind(n) {
+    if (n < 4 || isBossWave(n)) return 'assault';
+    const base = 4 + 4 * Math.floor((n - 4) / 4);
+    this.wavePlan ||= {};
+    if (!this.wavePlan[base]) {
+      const bag = Object.keys(WAVE_KINDS);
+      for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
+      this.wavePlan[base] = bag;
+    }
+    return this.wavePlan[base][n - base];
   }
 
   // Límite de enemigos especiales vivos a la vez
@@ -1387,13 +1565,71 @@ class Game {
     return Infinity;
   }
 
-  pickSpawnType(mix) {
+  pickSpawnType(mix, fallback = 'fast') {
     const type = weightedPick(mix);
     const cap = this.typeCap(type);
     if (cap === Infinity) return type;
     let n = 0;
     for (const e of this.enemies) if (e.type === type && !e.dead && !e.gen) n++;
-    return n < cap ? type : 'fast';
+    if (n < cap) return type;
+    return Array.isArray(fallback) ? fallback[Math.floor(Math.random() * fallback.length)] : fallback;
+  }
+
+  // Purga antes del jefe: una onda desde el jugador destruye a todos los enemigos y sus balas.
+  // Se siente como recompensa: sueltan sus gemas y el imán las atrae todas. Sin divisiones,
+  // sin mechas de Detonador y sin sumar combo (evita el spam de sonidos de combo).
+  purgeForBoss() {
+    const p = this.player;
+    let killed = 0;
+    for (const e of this.enemies) {
+      if (e.dead || e.isBoss) continue;
+      e.dead = true;
+      if (!e.active) continue; // los que aún estaban apareciendo se desvanecen sin premio
+      killed++;
+      this.fx.explosion(e.x, e.y, e.color, Math.min(1, e.r / 26));
+      this.dropGems(e.x, e.y, e.xp);
+      this.stats.kills++;
+      this.score += Math.round(e.score * this.mult);
+    }
+    this.enemies = this.enemies.filter((e) => !e.dead);
+    for (const eb of this.enemyBullets) this.fx.spark(eb.x, eb.y, { count: 2, color: eb.color, speed: 120, life: 0.4 });
+    this.enemyBullets = [];
+    for (const gm of this.gems) gm.pull = true;
+    this.fx.ring(p.x, p.y, { radius: 1400, color: '#ffffff', width: 8, life: 1.1 });
+    this.fx.ring(p.x, p.y, { radius: 900, color: '#ff2b5e', width: 4, life: 0.9 });
+    this.addWarp(p.x, p.y, 1200, 120);
+    this.addShake(0.5);
+    this.slowT = Math.max(this.slowT || 0, 0.5);
+    this.audio.explode(2);
+    if (killed) this.fx.text(p.x, p.y - 70, 'ARENA PURGADA', { color: '#ffffff', size: 18, crit: true, life: 1.6, vy: -25 });
+  }
+
+  // Pico de la oleada: aviso + enjambre garantizado; después llega el respiro (WAVE_LULL)
+  startSurge() {
+    this.surged = true;
+    const siege = this.wd.kind === 'siege';
+    if (siege) this.spawnWall(); else this.spawnSwarm();
+    this.swarmT = Math.max(this.swarmT, 6);
+    if (this.demo) return;
+    const p = this.player;
+    this.fx.text(p.x, p.y - 70, siege ? '¡MURALLA DE BASTIONES!' : '¡OLEADA MÁXIMA!', { color: '#ff2b5e', size: 18, crit: true, life: 1.4, vy: -30 });
+    this.fx.ring(p.x, p.y, { r0: 700, radius: 120, color: '#ff2b5e', width: 3, life: 0.6 });
+    this.audio.telegraph();
+    this.addShake(0.2);
+  }
+
+  // Fase del encuentro con el jefe (1-3) según la vida total del grupo; un Gemelo en furia = fase 3
+  bossPhase() {
+    const g = this.bossGroup;
+    if (!g) return 1;
+    let hp = 0, max = 0;
+    for (const m of g.members) {
+      if (m.fury) return 3;
+      hp += m.dead || m.dying > 0 ? 0 : Math.max(0, m.hp);
+      max += m.maxHp;
+    }
+    const f = max ? hp / max : 1;
+    return f > 0.66 ? 1 : f > 0.33 ? 2 : 3;
   }
 
   startWave(n, breakT) {
@@ -1401,9 +1637,13 @@ class Game {
     this.wave = n;
     this.wd = this.waveDef(n);
     this.waveT = 0;
-    this.breakT = breakT ?? (n === 1 ? 1 : 3);
-    this.hpMult = 1 + (n - 1) * 0.22;
-    this.bossSpawnT = this.wd.boss ? 3 : 0;
+    this.breakT = breakT ?? (n === 1 ? 1 : WAVE_BREAK);
+    this.surged = false;
+    // Vida de los enemigos: escalado exponencial suave (antes lineal +22 %/oleada).
+    // Oleadas 1-4 casi idénticas; a partir de la 7 acompaña al poder multiplicativo del jugador.
+    this.hpMult = hpMultFor(n);
+    this.bossSpawnT = this.wd.boss ? BOSS_ENTRY_DELAY : 0;
+    this.bossLullT = 0;
     this.introType = this.wd.intro;
     if (this.demo || this.state !== 'playing') return;
     if (n >= 5) this.unlockShip('titan'); // superó la oleada 4
@@ -1413,6 +1653,7 @@ class Game {
     const runId = this.runId;
     const later = (ms, fn) => setTimeout(() => { if (this.runId === runId && (this.state === 'playing' || this.state === 'levelup')) fn(); }, ms);
     if (this.wd.boss) {
+      this.purgeForBoss();
       const twins = this.bossIndex(n) % 2 === 0;
       later(delay, () => {
         this.ui.banner('⚠ ALERTA ⚠', twins ? 'SE APROXIMAN LOS GEMELOS BINARIOS' : 'SE APROXIMA UN JEFE: HIPERNÚCLEO Ω', 'warn');
@@ -1420,9 +1661,11 @@ class Game {
       });
       if (info) later(delay + 3000, () => this.ui.banner(`NUEVA AMENAZA: ${info[0]}`, info[1], 'warn'));
     } else if (n > 1) {
+      const K = WAVE_KINDS[this.wd.kind];
+      const title = n >= 4 ? `OLEADA ${n} · ${K.name}` : `OLEADA ${n}`;
       later(delay, () => {
-        if (info) this.ui.banner(`OLEADA ${n}`, `NUEVA AMENAZA: ${info[0]} · ${info[1]}`, 'warn');
-        else this.ui.banner(`OLEADA ${n}`, 'LA INTENSIDAD AUMENTA');
+        if (info) this.ui.banner(title, `NUEVA AMENAZA: ${info[0]} · ${info[1]}`, 'warn');
+        else this.ui.banner(title, K.hint, this.wd.kind === 'assault' ? undefined : 'warn');
       });
     }
   }
@@ -1435,6 +1678,14 @@ class Game {
       this.bossSpawnT -= dt;
       if (this.bossSpawnT <= 0) this.spawnBoss();
     }
+    // Respiro en cada cambio de fase del encuentro (vida del grupo o furia de un Gemelo)
+    const bossPhase = wd.boss ? this.bossPhase() : 0;
+    if (this.bossGroup) {
+      const g = this.bossGroup;
+      if (g.phaseSig !== undefined && bossPhase !== g.phaseSig) this.bossLullT = BOSS_LULL;
+      g.phaseSig = bossPhase;
+    }
+    if (this.bossLullT > 0) { this.bossLullT -= dt; return; }
     // Presentación del enemigo nuevo de esta oleada
     if (this.introType && this.waveT > 1.5) {
       const type = this.introType;
@@ -1446,19 +1697,32 @@ class Game {
         if (!this.demo) this.fx.text(x, y - 40, NEW_INFO[type][0], { color: e.color, size: 13, life: 2.2, vy: -20 });
       }
     }
-    const prog = wd.boss ? 0.5 : clamp(this.waveT / wd.dur, 0, 1);
-    this.spawnAcc += lerp(wd.rate0, wd.rate1, prog) * dt;
+    // Oleada de jefe: sin escolta hasta que el jefe aparece y crece con sus fases.
+    // Oleada normal: subida → pico → respiro.
+    let rate, lull = false;
+    if (wd.boss) rate = this.bossGroup ? ESCORT_RATE[bossPhase] : 0;
+    else {
+      const surgeT = wd.dur * WAVE_SURGE_AT, lullT = wd.dur - WAVE_LULL;
+      if (this.waveT >= lullT) { rate = 0; lull = true; }
+      else if (this.waveT >= surgeT) {
+        rate = wd.rate1 * WAVE_SURGE_MULT;
+        if (!this.surged) this.startSurge();
+      } else rate = lerp(wd.rate0, wd.rate1, this.waveT / surgeT);
+    }
+    this.spawnAcc += rate * dt;
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       if (this.enemies.length < wd.max) {
         const [x, y] = this.spawnPos();
-        this.spawnEnemy(this.pickSpawnType(wd.mix), x, y);
+        this.spawnEnemy(this.pickSpawnType(wd.mix, wd.fallback), x, y);
       }
     }
-    this.swarmT -= dt;
+    const K = !wd.boss && WAVE_KINDS[wd.kind];
+    if (!lull) this.swarmT -= dt;
     if (this.swarmT <= 0) {
-      this.swarmT = rand(9, 14);
-      if (!wd.boss || Math.random() < 0.4) this.spawnSwarm();
+      const every = (K && K.swarmEvery) || [9, 14];
+      this.swarmT = rand(every[0], every[1]);
+      if (wd.boss ? (this.bossGroup && bossPhase >= 2 && Math.random() < 0.4) : !K.noSwarms) this.spawnSwarm();
     }
     if (!wd.boss && this.waveT >= wd.dur) this.startWave(this.wave + 1);
   }
@@ -1499,7 +1763,7 @@ class Game {
     this.pickT = 0.6;
     this.fx.spark(g.x, g.y, { count: 3, color: this.gemColor(g.val), speed: 120, life: 0.25 });
     this.score += g.val * 2;
-    p.xp += g.val;
+    p.xp += g.val * p.xpMult;
     this.addUlt(g.val * ULT_PER_XP);
     while (p.xp >= p.xpNext) {
       p.xp -= p.xpNext;
@@ -1525,7 +1789,8 @@ class Game {
     this.audio.duck(true);
     this.fx.ring(p.x, p.y, { radius: 200, color: '#ffe600', width: 5, life: 0.6 });
     const choices = rollChoices(p, 3);
-    this.ui.showLevelUp(choices, p, (u) => {
+    this.luLevel = p.level - this.pendingLevels + 1;
+    this.luPick = (u) => {
       applyUpgrade(p, u, this);
       this.audio.select();
       this.pendingLevels--;
@@ -1545,7 +1810,17 @@ class Game {
         const dx = e.x - p.x, dy = e.y - p.y, d = Math.hypot(dx, dy) || 1;
         if (d < 260) { e.vx += (dx / d) * 700 / e.def.mass; e.vy += (dy / d) * 700 / e.def.mass; }
       }
-    }, p.level - this.pendingLevels + 1);
+    };
+    this.ui.showLevelUp(choices, p, this.luPick, this.luLevel);
+  }
+
+  // Reroll: vuelve a sortear las 3 cartas (2 por partida, +1 por jefe derrotado)
+  rerollLevelUp() {
+    const p = this.player;
+    if (this.state !== 'levelup' || !this.ui.cardsReady || p.rerolls <= 0) return;
+    p.rerolls--;
+    this.audio.select();
+    this.ui.showLevelUp(rollChoices(p, 3), p, this.luPick, this.luLevel);
   }
 
   // ===================== Render =====================
@@ -1569,6 +1844,7 @@ class Game {
     c.globalCompositeOperation = 'lighter';
     this.drawArena(c, t);
     this.drawGems(c, t);
+    this.drawTrail(c, t);
     this.drawTwinBeam(c);
     for (const e of this.enemies) e.draw(c, t);
     this.drawEnemyBullets(c, t);
@@ -1790,16 +2066,24 @@ class Game {
     // Retícula en modo ratón / marca de objetivo en modo auto
     if (!this.demo && p.target) {
       const tx = p.target.x, ty = p.target.y;
-      const s = this.aimMode === 'mouse' ? 10 : (p.target.r || 10) + 8;
-      const rot = t * 3;
-      c.globalAlpha = 0.6;
+      const mouse = this.aimMode === 'mouse';
+      // objetivo prioritario (Nexo, Francotirador, jefe): marca dorada, más grande y opaca
+      const prio = !mouse && p.target.active !== undefined && this.aimWeight(p.target) > 1;
+      const s = mouse ? 10 : (p.target.r || 10) + (prio ? 12 : 8);
+      const rot = t * (prio ? 5 : 3);
+      c.globalAlpha = prio ? 0.95 : 0.6;
       c.beginPath();
       for (let i = 0; i < 4; i++) {
         const a = rot + (i * Math.PI) / 2;
         c.moveTo(tx + Math.cos(a) * s, ty + Math.sin(a) * s);
         c.lineTo(tx + Math.cos(a) * (s + 6), ty + Math.sin(a) * (s + 6));
       }
-      c.strokeStyle = this.aimMode === 'mouse' ? '#ff2bd6' : '#a8fdff'; c.lineWidth = 2; c.stroke();
+      c.strokeStyle = mouse ? '#ff2bd6' : prio ? '#ffd000' : '#a8fdff'; c.lineWidth = prio ? 3 : 2; c.stroke();
+      if (prio) {
+        c.globalAlpha = 0.35 + 0.25 * Math.sin(t * 10);
+        c.beginPath(); c.arc(tx, ty, s + 2, 0, TAU);
+        c.strokeStyle = '#ffd000'; c.lineWidth = 1.5; c.stroke();
+      }
       c.globalAlpha = 1;
     }
   }

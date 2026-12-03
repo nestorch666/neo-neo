@@ -182,6 +182,11 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .lu-title { font-family: var(--font-display); font-weight: 900; font-size: clamp(32px, 5vw, 56px); letter-spacing: .2em; color: #fff; text-shadow: 0 0 12px var(--yellow), 0 0 40px #ff9100; }
 .lu-sub { font-family: var(--font-display); font-size: 12px; letter-spacing: .4em; color: var(--yellow); margin-top: 6px; }
 #cards { display: flex; gap: 22px; perspective: 1200px; flex-wrap: wrap; justify-content: center; padding: 0 16px; }
+/* Botón de reroll: grande y fácil de pulsar con el pulgar */
+.btn.reroll { color: var(--yellow); border-color: var(--yellow); background: rgba(255,230,0,.07); font-size: 14px; padding: 14px 30px; min-height: 52px; animation: fadeUp .4s ease-out; }
+.btn.reroll b { display: inline-block; min-width: 1.4em; margin-left: 6px; color: #fff; text-shadow: 0 0 8px var(--yellow); }
+.btn.reroll:hover { background: var(--yellow); color: #1a1200; box-shadow: 0 0 30px var(--yellow); }
+.btn.reroll:disabled { opacity: .3; pointer-events: none; filter: grayscale(1); }
 .card {
   --c: var(--cyan);
   position: relative; width: 230px; min-height: 310px; padding: 22px 18px 18px; cursor: pointer;
@@ -397,6 +402,7 @@ body.touch .combo-timer { margin: 6px auto 0; }
   .card-pips { display: none; }
   .lu-title { font-size: 26px; }
   .levelup { gap: 10px; }
+  .btn.reroll { padding: 10px 24px; min-height: 44px; font-size: 12px; }
   .menu-inner { gap: 8px; }
   .title .t1 { font-size: 32px; } .title .t2 { font-size: 46px; }
   #stick { top: calc(100% - 100px); left: 100px; }
