@@ -1,0 +1,10 @@
+{
+  "name": "neon-overdrive",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shooter arcade de supervivencia en arena con estética cyberpunk neón",
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js"
+  }
+}

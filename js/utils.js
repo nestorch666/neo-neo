@@ -1,0 +1,77 @@
+// Utilidades matemáticas y de dibujo compartidas
+export const TAU = Math.PI * 2;
+
+export const rand = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+export const lerp = (a, b, t) => a + (b - a) * t;
+export const dist2 = (ax, ay, bx, by) => { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; };
+// Distancia al cuadrado de un punto a un segmento
+export function distSeg2(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const l2 = dx * dx + dy * dy || 1;
+  let t = ((px - x1) * dx + (py - y1) * dy) / l2;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const ex = x1 + dx * t - px, ey = y1 + dy * t - py;
+  return ex * ex + ey * ey;
+}
+export const angleDiff = (a, b) => {
+  let d = (b - a) % TAU;
+  if (d > Math.PI) d -= TAU;
+  if (d < -Math.PI) d += TAU;
+  return d;
+};
+export function weightedPick(obj) {
+  let total = 0;
+  for (const k in obj) total += obj[k];
+  let r = Math.random() * total;
+  for (const k in obj) { r -= obj[k]; if (r <= 0) return k; }
+  return Object.keys(obj)[0];
+}
+
+export const storage = {
+  get(k, d) {
+    try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; }
+  },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sin almacenamiento */ } },
+};
+
+export const fmtTime = (s) => {
+  const m = Math.floor(s / 60), ss = Math.floor(s % 60);
+  return `${m}:${String(ss).padStart(2, '0')}`;
+};
+export const fmtNum = (n) => Math.floor(n).toLocaleString('es-ES');
+
+// ---- Dibujo ----
+export function polyPath(ctx, x, y, r, sides, rot = 0) {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rot + (i / sides) * TAU;
+    const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  }
+  ctx.closePath();
+}
+
+// Traza el path actual dos veces: halo ancho y tenue + núcleo brillante
+export function glowStroke(ctx, color, width = 2, glow = 0.22) {
+  const a = ctx.globalAlpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width * 4;
+  ctx.globalAlpha = a * glow;
+  ctx.stroke();
+  ctx.lineWidth = width;
+  ctx.globalAlpha = a;
+  ctx.stroke();
+}
+
+const SHIP = [[20, 0], [-12, -12], [-6, 0], [-12, 12]];
+export function shipPath(ctx, x, y, angle, s = 1) {
+  const c = Math.cos(angle), sn = Math.sin(angle);
+  ctx.beginPath();
+  for (let i = 0; i < SHIP.length; i++) {
+    const [px, py] = SHIP[i];
+    const X = x + (px * c - py * sn) * s, Y = y + (px * sn + py * c) * s;
+    if (i) ctx.lineTo(X, Y); else ctx.moveTo(X, Y);
+  }
+  ctx.closePath();
+}

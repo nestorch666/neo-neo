@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#05010d">
+  <title>NEON OVERDRIVE</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M28 16 6 4l5 12-5 12z' fill='none' stroke='%2300f0ff' stroke-width='3'/%3E%3C/svg%3E">
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- Capas de post-procesado -->
+  <div class="overlay scanlines"></div>
+  <div class="overlay vignette"></div>
+  <div class="overlay" id="damage-flash"></div>
+
+  <!-- HUD -->
+  <div id="hud" class="hidden">
+    <div class="hud-tl">
+      <div class="hp-wrap">
+        <span class="lbl">INTEGRIDAD</span>
+        <div class="bar hp"><div class="fill" id="hp-fill"></div><span class="bar-text" id="hp-text">100</span></div>
+      </div>
+      <div class="xp-wrap">
+        <span class="lvl">NV <b id="lvl">1</b></span>
+        <div class="bar xp"><div class="fill" id="xp-fill"></div></div>
+      </div>
+      <div id="upg-icons"></div>
+    </div>
+
+    <div class="hud-tr">
+      <div class="row"><span class="lbl">OLEADA</span><b id="wave">1</b><span class="timer" id="timer">0:00</span></div>
+      <div class="row big"><span class="lbl">PUNTOS</span><b id="score">0</b></div>
+      <div class="row"><span class="lbl">RÉCORD</span><b id="best" class="best">0</b></div>
+    </div>
+
+    <div id="boss-bar" class="hidden">
+      <div class="boss-name" id="boss-name">HIPERNÚCLEO Ω</div>
+      <div class="boss-bars">
+        <div class="bar boss"><div class="trail" id="boss-trail"></div><div class="fill" id="boss-fill"></div></div>
+        <div class="bar boss hidden" id="boss-b2"><div class="trail" id="boss-trail2"></div><div class="fill" id="boss-fill2"></div></div>
+      </div>
+    </div>
+
+    <div id="combo" class="hidden">
+      <div class="combo-mult" id="combo-mult">x1</div>
+      <div class="combo-count" id="combo-count">0 COMBO</div>
+      <div class="combo-timer"><div id="combo-fill"></div></div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="dash-lbl">DASH <span class="key">ESPACIO</span></div>
+      <div class="bar dash" id="dash-bar"><div class="fill" id="dash-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Controles táctiles (solo en móvil / pantalla táctil) -->
+  <div id="touch-ui" class="hidden">
+    <div id="stick-zone"></div>
+    <div id="stick"><div id="stick-knob"></div></div>
+    <button id="btn-dash-touch" aria-label="Dash"><span>DASH</span></button>
+  </div>
+
+  <!-- Botones discretos -->
+  <div id="corner-btns">
+    <button class="icon-btn" id="btn-pause" title="Pausa (Esc)">
+      <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-aim" title="Alternar apuntado (Q)">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>
+      <span id="aim-label">AUTO</span>
+    </button>
+    <button class="icon-btn" id="btn-mute" title="Silenciar / activar audio (M)">
+      <svg class="on" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>
+      <svg class="off" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9l6 6M22 9l-6 6"/></svg>
+    </button>
+  </div>
+
+  <div id="banner"><div id="banner-title"></div><div id="banner-sub"></div></div>
+
+  <!-- Pantalla de inicio -->
+  <div id="screen-menu" class="screen menu">
+    <div class="menu-inner">
+      <div class="pre-title">// SIMULACIÓN DE COMBATE v2.077</div>
+      <h1 class="title"><span class="t1" data-text="NEON">NEON</span><span class="t2" data-text="OVERDRIVE">OVERDRIVE</span></h1>
+      <div class="subtitle">SHOOTER ARCADE DE SUPERVIVENCIA</div>
+      <button class="btn primary" id="btn-play">INICIAR <span class="key kb-only">ENTER</span></button>
+      <div class="menu-best" id="menu-best"></div>
+      <div class="controls kb-only">
+        <div><span class="key">WASD</span><span class="key">↑↓←→</span> Moverse</div>
+        <div><span class="key">ESPACIO</span><span class="key">CLIC DER.</span> Dash invulnerable</div>
+        <div><span class="key">Q</span> Apuntado auto / ratón</div>
+        <div><span class="key">M</span> Audio &nbsp; <span class="key">ESC</span> Pausa</div>
+      </div>
+      <div class="controls touch-only">
+        <div><span class="key">PAD</span> Arrastra el pulgar en cualquier punto para moverte</div>
+        <div><span class="key">DASH</span> Botón derecho: impulso invulnerable</div>
+        <div><span class="key">AUTO</span> El apuntado y el disparo son automáticos</div>
+      </div>
+      <div class="hint">El disparo es automático. Recoge gemas, encadena combos y sobrevive hasta el jefe de la oleada 3.</div>
+    </div>
+  </div>
+
+  <!-- Subida de nivel -->
+  <div id="screen-levelup" class="screen levelup hidden">
+    <div class="lu-head">
+      <div class="lu-title">¡NIVEL <span id="lu-level">2</span>!</div>
+      <div class="lu-sub">ELIGE UNA MEJORA <span class="kb-only"><span class="key">1</span><span class="key">2</span><span class="key">3</span></span></div>
+    </div>
+    <div id="cards"></div>
+  </div>
+
+  <!-- Pausa -->
+  <div id="screen-pause" class="screen pause hidden">
+    <div class="panel">
+      <h2 class="glow-title">PAUSA</h2>
+      <button class="btn primary" id="btn-resume">CONTINUAR <span class="key kb-only">ESC</span></button>
+      <button class="btn" id="btn-quit">MENÚ PRINCIPAL</button>
+    </div>
+  </div>
+
+  <!-- Game Over -->
+  <div id="screen-over" class="screen over hidden">
+    <div class="panel wide">
+      <h2 class="glow-title danger" id="over-title">SISTEMA DESTRUIDO</h2>
+      <div class="over-record hidden" id="over-record">★ ¡NUEVO RÉCORD! ★</div>
+      <div class="over-score"><span class="lbl">PUNTUACIÓN</span><b id="over-score">0</b></div>
+      <div class="stats" id="over-stats"></div>
+      <div class="over-upg" id="over-upg"></div>
+      <div class="btn-row">
+        <button class="btn primary" id="btn-restart">REINICIAR <span class="key kb-only">R</span></button>
+        <button class="btn" id="btn-menu">MENÚ</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
