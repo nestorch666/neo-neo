@@ -12,7 +12,7 @@ export const UPGRADES = [
     id: 'orbital', name: 'Escudos Orbitales', tag: 'DEFENSA', color: '#ffe600', max: 5, weight: 1.3,
     icon: svg('<circle cx="24" cy="24" r="5"/><circle cx="24" cy="24" r="16" stroke-dasharray="4 5"/><circle cx="40" cy="24" r="4" fill="currentColor"/><circle cx="8" cy="24" r="4" fill="currentColor"/>'),
     desc: (lv) => (lv === 1 ? 'Un escudo gira a tu alrededor: <b>daña</b> enemigos y <b>bloquea</b> balas.' : `+1 escudo orbital (<b>${lv}</b>) y giran más rápido.`),
-    apply: (p, lv) => { p.orbitals = lv; p.orbSpeed = 3 + lv * 0.35; },
+    apply: (p, lv) => { p.orbitals = (p.baseOrbitals || 0) + lv; p.orbSpeed = 3 + lv * 0.35; },
   },
   {
     id: 'chain', name: 'Rayos en Cadena', tag: 'ARMA', color: '#b388ff', max: 5, weight: 1.3,
@@ -24,7 +24,7 @@ export const UPGRADES = [
     id: 'drone', name: 'Drones Aliados', tag: 'ALIADO', color: '#ff9100', max: 4, weight: 1.3,
     icon: svg('<path d="M24 13l9 11-9 11-9-11z"/><path d="M6 19h9M33 19h9M6 29h9M33 29h9"/><circle cx="24" cy="24" r="2.5" fill="currentColor"/>'),
     desc: (lv) => (lv === 1 ? 'Un dron te escolta y dispara al enemigo más cercano.' : `+1 dron aliado (<b>${lv}</b> en total).`),
-    apply: (p, lv) => { p.droneCount = lv; },
+    apply: (p, lv) => { p.droneCount = (p.baseDrones || 0) + lv; },
   },
   {
     id: 'turbo', name: 'Cadencia Turbo', tag: 'ARMA', color: '#ff2bd6', max: 5, weight: 1.3,
@@ -72,19 +72,19 @@ export const UPGRADES = [
     id: 'thrusters', name: 'Propulsores Iónicos', tag: 'MOVILIDAD', color: '#00ffa3', max: 4, weight: 0.8,
     icon: svg('<path d="M24 6l8 20h-16z"/><path d="M18 32l-3 10M24 32v12M30 32l3 10"/>'),
     desc: () => '+10% de velocidad y el <b>dash</b> se recarga un 15% más rápido.',
-    apply: (p, lv) => { p.speed = 330 * (1 + 0.1 * lv); p.dashMax = 1.4 * Math.pow(0.85, lv); },
+    apply: (p, lv) => { p.speed = (p.baseSpeed || 330) * (1 + 0.1 * lv); p.dashMax = 1.4 * Math.pow(0.85, lv); },
   },
   {
     id: 'magnet', name: 'Imán Cuántico', tag: 'UTILIDAD', color: '#4dd2ff', max: 3, weight: 0.7,
     icon: svg('<path d="M12 8v16a12 12 0 0 0 24 0V8"/><path d="M12 8h7v16a5 5 0 0 0 10 0V8h7"/>'),
     desc: (lv) => `+60% de radio de atracción de gemas (total <b>+${lv * 60}%</b>).`,
-    apply: (p, lv) => { p.magnet = 130 * (1 + 0.6 * lv); },
+    apply: (p, lv) => { p.magnet = (p.baseMagnet || 130) * (1 + 0.6 * lv); },
   },
   {
     id: 'nano', name: 'Nanorreparación', tag: 'DEFENSA', color: '#39ff14', max: 4, weight: 0.8,
     icon: svg('<path d="M24 42s-16-9-16-21a9 9 0 0 1 16-5 9 9 0 0 1 16 5c0 12-16 21-16 21z"/><path d="M24 18v12M18 24h12"/>'),
     desc: () => '+20 de integridad máxima y <b>reparación total</b>.',
-    apply: (p, lv) => { p.maxHp = 100 + 20 * lv; p.hp = p.maxHp; },
+    apply: (p, lv) => { p.maxHp = (p.baseHp || 100) + 20 * lv; p.hp = p.maxHp; },
   },
 ];
 

@@ -64,8 +64,14 @@ export function glowStroke(ctx, color, width = 2, glow = 0.22) {
   ctx.stroke();
 }
 
-const SHIP = [[20, 0], [-12, -12], [-6, 0], [-12, 12]];
-export function shipPath(ctx, x, y, angle, s = 1) {
+// Siluetas de las 3 naves (apuntando a la derecha)
+export const SHIP_SHAPES = {
+  vanguard: [[20, 0], [-12, -12], [-6, 0], [-12, 12]],
+  titan: [[19, 0], [6, -13], [-13, -15], [-8, 0], [-13, 15], [6, 13]],
+  techno: [[22, 0], [-2, -7], [-13, -16], [-7, 0], [-13, 16], [-2, 7]],
+};
+export function shipPath(ctx, x, y, angle, s = 1, shape = 'vanguard') {
+  const SHIP = SHIP_SHAPES[shape] || SHIP_SHAPES.vanguard;
   const c = Math.cos(angle), sn = Math.sin(angle);
   ctx.beginPath();
   for (let i = 0; i < SHIP.length; i++) {

@@ -1,6 +1,7 @@
 // Capa de interfaz DOM: HUD, pantallas, cartas de mejora y banners
 import { fmtNum, fmtTime } from './utils.js';
 import { ALL_UPGRADES } from './upgrades.js';
+import { SHIPS, shipSVG, LOCK_SVG } from './ships.js';
 
 const $ = (id) => document.getElementById(id);
 const IDS = [
@@ -8,7 +9,8 @@ const IDS = [
   'boss-bar', 'boss-fill', 'boss-trail', 'boss-name', 'boss-b2', 'boss-fill2', 'boss-trail2', 'combo', 'combo-mult', 'combo-count', 'combo-fill',
   'dash-fill', 'dash-bar', 'upg-icons', 'banner', 'banner-title', 'banner-sub', 'cards', 'lu-level',
   'screen-menu', 'screen-levelup', 'screen-pause', 'screen-over', 'menu-best', 'btn-mute', 'btn-aim', 'aim-label',
-  'damage-flash', 'btn-dash-touch', 'over-title', 'over-stats', 'over-record', 'over-score', 'over-upg',
+  'damage-flash', 'btn-dash-touch', 'btn-ult-touch', 'ult-hud', 'ult-fill', 'ult-label',
+  'ship-select', 'unlock-toast', 'ut-ship', 'ut-name', 'ut-title', 'over-title', 'over-stats', 'over-record', 'over-score', 'over-upg',
 ];
 
 export class UI {
@@ -92,6 +94,20 @@ export class UI {
     this.lastCombo = g.combo;
 
     // Jefe
+    // Sobrecarga (habilidad definitiva)
+    const firing = !!g.laser;
+    const ultF = firing ? g.laser.t / g.laser.max : g.ult / 100;
+    const ready = !firing && g.ult >= 100;
+    this.bar('ult-fill', ultF);
+    this.cls('ult-hud', 'ready', ready);
+    this.cls('ult-hud', 'firing', firing);
+    this.text('ult-label', firing ? 'RAYO ACTIVO' : ready ? '¡SOBRECARGA LISTA!' : `SOBRECARGA ${Math.floor(g.ult)}%`);
+    if (g.touch) {
+      this.cls('btn-ult-touch', 'ready', ready);
+      const u = Math.round(ultF * 50) / 50;
+      if (this.cache.ucd !== u) { this.cache.ucd = u; this.el['btn-ult-touch'].style.setProperty('--cd', u); }
+    }
+
     // Jefe(s): una barra por miembro (los Gemelos muestran dos)
     const bg = g.bossGroup;
     const bossVis = !!bg && bg.members.some((m) => m.spawnT < m.spawnMax - 0.3);
@@ -129,6 +145,39 @@ export class UI {
       .join('');
     this.el[target].innerHTML = html;
     if (target === 'upg-icons') this.layoutBossBar();
+  }
+
+  // Selector de naves del menú
+  renderShipSelect(selected, isUnlocked, onSelect) {
+    const el = this.el['ship-select'];
+    el.innerHTML = SHIPS.map((s) => {
+      const open = isUnlocked(s.id);
+      const cls = ['ship-card', open ? '' : 'locked', s.id === selected ? 'sel' : ''].join(' ');
+      const body = open
+        ? `<div class="sc-stats">${s.stats}</div>`
+        : `<div class="sc-lock">${LOCK_SVG}<span>${s.req}</span></div>`;
+      return `<button class="${cls}" data-id="${s.id}" style="--c:${s.color}" aria-pressed="${s.id === selected}">
+        <div class="sc-icon">${shipSVG(s.id, s.color)}</div>
+        <div class="sc-name">${s.name}</div>
+        <div class="sc-tag">${open ? s.tag : 'BLOQUEADA'}</div>
+        ${body}
+      </button>`;
+    }).join('');
+    el.querySelectorAll('.ship-card').forEach((b) => b.addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      const id = b.dataset.id;
+      if (!isUnlocked(id)) { this.restartAnim(b, 'denied'); onSelect(null); return; }
+      onSelect(id);
+    }));
+  }
+
+  unlockToast(ship, title = '¡NUEVA NAVE DESBLOQUEADA!', name = ship.name) {
+    const t = this.el['unlock-toast'];
+    t.style.setProperty('--c', ship.color);
+    this.el['ut-ship'].innerHTML = shipSVG(ship.id, ship.color);
+    this.el['ut-title'].textContent = title;
+    this.el['ut-name'].textContent = name;
+    this.restartAnim(t, 'show');
   }
 
   banner(title, sub = '', type = '') {

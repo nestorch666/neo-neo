@@ -2,6 +2,53 @@
 import { storage, rand } from './utils.js';
 
 const PENTA = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31];
+const MUSIC_VOL = 0.55;
+const DUCK_VOL = 0.14;
+const mf = (n) => 440 * Math.pow(2, (n - 69) / 12); // nota MIDI -> Hz
+
+// ---- Canciones procedurales (secuenciador de 4 compases x 16 semicorcheas) ----
+// Oleadas normales: synthwave tranquilo en La menor (Am - F - C - G)
+const SONG_NORMAL = {
+  bpm: 108,
+  play(a, s, t, d) {
+    const bar = s >> 4, i = s & 15;
+    const ch = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]][bar];
+    const root = ch[0];
+    if (i % 4 === 0) a.mKick(t, 0.38);
+    if (i === 4 || i === 12) a.mSnare(t, 0.06);
+    if (i % 2 === 0) a.mHat(t, i % 4 === 2 ? 0.03 : 0.014);
+    if (i % 2 === 0) a.mOsc('sawtooth', mf(root - 24 + (i % 8 === 6 ? 12 : 0)), t, d * 1.7, 0.085, { cutoff: 480 + (i % 4) * 70, q: 4 });
+    if (i === 0) {
+      for (const n of ch) {
+        a.mOsc('sawtooth', mf(n), t, d * 16, 0.011, { cutoff: 1100, attack: 0.4, detune: -8 });
+        a.mOsc('sawtooth', mf(n), t, d * 16, 0.011, { cutoff: 1100, attack: 0.4, detune: 8 });
+      }
+    }
+    if (i % 2 === 0) {
+      const n = ch[(i / 2) % 3] + 12 + (i >= 8 ? 12 : 0);
+      a.mOsc('square', mf(n), t, d * 1.1, 0.012, { cutoff: 2600 });
+    }
+  },
+};
+
+// Jefes: más rápido, grave e intenso en Re frigio (D - D - Bb - C#)
+const SONG_BOSS = {
+  bpm: 150,
+  play(a, s, t, d) {
+    const bar = s >> 4, i = s & 15;
+    const r = [38, 38, 34, 37][bar];
+    if (i % 4 === 0 || i === 14) a.mKick(t, 0.55);
+    if (i === 4 || i === 12) a.mSnare(t, 0.1);
+    a.mHat(t, i % 2 ? 0.014 : 0.03);
+    const oct = [0, 0, 12, 0, 0, 12, 0, 0, 0, 0, 12, 0, 13, 12, 0, 7][i];
+    a.mOsc('sawtooth', mf(r + oct), t, d * 0.9, 0.09, { cutoff: 850 + (i % 4 === 0 ? 700 : 0), q: 7 });
+    a.mOsc('square', mf(r + oct - 12), t, d * 0.9, 0.05, { cutoff: 280 });
+    const riff = [62, 0, 0, 63, 0, 0, 62, 0, 65, 0, 63, 0, 62, 0, 60, 61];
+    if (bar % 2 === 1 && riff[i]) a.mOsc('sawtooth', mf(riff[i]), t, d * 1.6, 0.028, { cutoff: 2400, q: 2 });
+    if (s === 0 || s === 32) a.mOsc('square', 880, t, d * 6, 0.01, { f1: 440, cutoff: 3000 }); // sirena
+  },
+};
+const SONGS = { normal: SONG_NORMAL, boss: SONG_BOSS };
 
 export class Synth {
   constructor() {
@@ -41,6 +88,7 @@ export class Synth {
         this.noiseBuf = buf;
       }
       if (this.ctx.state === 'suspended') this.ctx.resume();
+      if (this.musicWant !== this.musicMode) this._applyMusic();
     } catch (e) {
       console.warn('Audio no disponible:', e);
     }
@@ -231,6 +279,166 @@ export class Synth {
     for (let i = 0; i < 4; i++) this.osc({ type: 'sawtooth', f0: 220 * (1 + i * 0.5), f1: 440 * (1 + i * 0.5), dur: 0.35, vol: 0.06, when: i * 0.08, send: 0.5 });
     this.noise({ dur: 0.6, vol: 0.2, type: 'lowpass', f0: 1800, f1: 100 });
   }
+
+  // ===================== Habilidad definitiva =====================
+  ultReady() {
+    if (!this.ok) return;
+    [659.25, 987.77, 1318.5, 1975.5].forEach((f, i) => this.osc({ type: 'triangle', f0: f, dur: 0.25, vol: 0.06, when: i * 0.06, send: 0.5 }));
+  }
+
+  ultStart() {
+    if (!this.ok) return;
+    this.osc({ type: 'sawtooth', f0: 60, f1: 900, dur: 0.18, vol: 0.12 });
+    this.osc({ type: 'sine', f0: 90, f1: 30, dur: 0.9, vol: 0.45 });
+    this.noise({ dur: 0.6, vol: 0.3, type: 'lowpass', f0: 5000, f1: 200, send: 0.4 });
+  }
+
+  // Rayo energético continuo: devuelve un objeto con stop()
+  laserBeam() {
+    if (!this.ok) return null;
+    const c = this.ctx, t = c.currentTime;
+    const out = c.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.exponentialRampToValueAtTime(0.3, t + 0.08);
+    const lp = c.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 1500; lp.Q.value = 6;
+    const lfo = c.createOscillator(), lfoG = c.createGain();
+    lfo.frequency.value = 11; lfoG.gain.value = 700;
+    lfo.connect(lfoG); lfoG.connect(lp.frequency);
+    const srcs = [lfo];
+    const add = (type, f, vol, det = 0) => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = type; o.frequency.value = f; o.detune.value = det; g.gain.value = vol;
+      o.connect(g); g.connect(lp); srcs.push(o);
+    };
+    add('sawtooth', 55, 0.5, -12);
+    add('sawtooth', 55, 0.5, 12);
+    add('square', 110, 0.25);
+    add('sine', 27.5, 0.8);
+    const n = c.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true;
+    const nf = c.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 2600; nf.Q.value = 0.8;
+    const ng = c.createGain(); ng.gain.value = 0.35;
+    n.connect(nf); nf.connect(ng); ng.connect(out); srcs.push(n);
+    lp.connect(out);
+    out.connect(this.master);
+    const send = c.createGain(); send.gain.value = 0.25; out.connect(send); send.connect(this.fxBus);
+    srcs.forEach((s) => s.start(t));
+    let stopped = false;
+    return {
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        const now = c.currentTime;
+        out.gain.cancelScheduledValues(now);
+        out.gain.setValueAtTime(Math.max(0.0001, out.gain.value), now);
+        out.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+        srcs.forEach((s) => s.stop(now + 0.3));
+      },
+    };
+  }
+
+  bossAlert() {
+    if (!this.ok) return;
+    for (let i = 0; i < 2; i++) this.osc({ type: 'sawtooth', f0: 380, f1: 1150, dur: 0.42, vol: 0.06, when: i * 0.48, send: 0.4 });
+    this.osc({ type: 'sine', f0: 75, f1: 28, dur: 1.3, vol: 0.45 });
+    this.noise({ dur: 1.1, vol: 0.25, type: 'lowpass', f0: 900, f1: 50 });
+  }
+
+  unlockFanfare() {
+    if (!this.ok) return;
+    [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1568].forEach((f, i) => {
+      this.osc({ type: 'square', f0: f, dur: 0.18, vol: 0.05, when: i * 0.09, send: 0.5 });
+      this.osc({ type: 'triangle', f0: f / 2, dur: 0.2, vol: 0.06, when: i * 0.09 });
+    });
+  }
+
+  // ===================== Música procedural =====================
+  // mode: 'normal' | 'boss' | null (silencio). Respeta el botón de silencio (pasa por master).
+  setMusic(mode) {
+    this.musicWant = mode;
+    if (this.ctx) this._applyMusic();
+  }
+
+  _applyMusic() {
+    const mode = this.musicWant || null;
+    if (mode === (this.musicMode || null)) return;
+    const c = this.ctx;
+    if (!this.musicBus) {
+      this.musicBus = c.createGain();
+      this.musicBus.gain.value = 0;
+      this.musicBus.connect(this.master);
+    }
+    const now = c.currentTime;
+    this.musicBus.gain.cancelScheduledValues(now);
+    if (!mode) {
+      this.musicMode = null;
+      this.musicBus.gain.setTargetAtTime(0, now, 0.35);
+      clearTimeout(this.musicStopT);
+      this.musicStopT = setTimeout(() => { if (!this.musicMode) { clearInterval(this.musicTimer); this.musicTimer = null; } }, 2000);
+      return;
+    }
+    const prev = this.musicMode;
+    this.musicMode = mode;
+    this.mStep = 0;
+    this.mNext = now + 0.06;
+    this.musicBus.gain.setTargetAtTime(this.ducked ? DUCK_VOL : MUSIC_VOL, now, prev ? 0.05 : 0.8);
+    if (!this.musicTimer) this.musicTimer = setInterval(() => this._schedule(), 25);
+  }
+
+  // Baja el volumen de la música (pausa / elegir mejora)
+  duck(on) {
+    this.ducked = on;
+    if (this.musicBus && this.musicMode) this.musicBus.gain.setTargetAtTime(on ? DUCK_VOL : MUSIC_VOL, this.ctx.currentTime, 0.15);
+  }
+
+  _schedule() {
+    const c = this.ctx;
+    if (!c || !this.musicMode || c.state !== 'running') return;
+    const song = SONGS[this.musicMode];
+    const d = 60 / song.bpm / 4;
+    if (this.mNext < c.currentTime) this.mNext = c.currentTime + 0.05; // la pestaña estuvo en segundo plano
+    while (this.mNext < c.currentTime + 0.15) {
+      song.play(this, this.mStep, this.mNext, d);
+      this.mStep = (this.mStep + 1) % 64;
+      this.mNext += d;
+    }
+  }
+
+  mOsc(type, f, t, dur, vol, o = {}) {
+    const c = this.ctx;
+    const osc = c.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f, t);
+    if (o.f1) osc.frequency.exponentialRampToValueAtTime(o.f1, t + dur);
+    if (o.detune) osc.detune.value = o.detune;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + (o.attack || 0.005));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    let node = osc;
+    if (o.cutoff) {
+      const fl = c.createBiquadFilter();
+      fl.type = 'lowpass'; fl.frequency.value = o.cutoff; fl.Q.value = o.q || 1;
+      osc.connect(fl); node = fl;
+    }
+    node.connect(g); g.connect(this.musicBus);
+    osc.start(t); osc.stop(t + dur + 0.05);
+  }
+
+  mNoise(t, dur, vol, type, freq, q = 1) {
+    const c = this.ctx;
+    const s = c.createBufferSource(); s.buffer = this.noiseBuf;
+    const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = c.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f); f.connect(g); g.connect(this.musicBus);
+    s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.05);
+  }
+
+  mKick(t, vol) { this.mOsc('sine', 150, t, 0.3, vol, { f1: 42 }); }
+  mSnare(t, vol) { this.mNoise(t, 0.16, vol, 'bandpass', 1900, 0.8); this.mOsc('triangle', 190, t, 0.1, vol * 0.5, { f1: 120 }); }
+  mHat(t, vol) { this.mNoise(t, 0.035, vol, 'highpass', 8000); }
 
   hurt() {
     if (!this.ok) return;

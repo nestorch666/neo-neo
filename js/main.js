@@ -4,6 +4,7 @@ import { FX } from './particles.js';
 import { Enemy, Boss, Twin, KAMI_R, SUPPORT_R, VORTEX_R, NEW_INFO } from './enemies.js';
 import { rollChoices, applyUpgrade } from './upgrades.js';
 import { UI } from './ui.js';
+import { applyShip, shipById, progress, SHIPS } from './ships.js';
 import { TAU, rand, clamp, lerp, dist2, distSeg2, angleDiff, weightedPick, storage, polyPath, glowStroke, shipPath } from './utils.js';
 
 const ARENA = { w: 2400, h: 1600 };
@@ -12,13 +13,17 @@ const ARENA = { w: 2400, h: 1600 };
 const xpFor = (L) => Math.round(10 + 6 * L + 3 * L * L);
 
 // Enemigos base (oleada 1) y enemigos que se desbloquean uno por oleada
-const BASE_MIX = { fast: 0.4, splitter: 0.26, shooter: 0.18, tank: 0.1 };
+// (los Fractal/divisores son escasos: con autoapuntado se acumulaban)
+const BASE_MIX = { fast: 0.46, splitter: 0.1, shooter: 0.22, tank: 0.12 };
+// Habilidad definitiva: carga por gema (por punto de XP) y por eliminación
+const ULT_PER_XP = 0.1, ULT_PER_KILL = 0.3, ULT_PER_BOSS = 12;
+const LASER_TIME = 2.5, LASER_DPS = 320, LASER_WIDTH = 34;
 const NEW_TYPES = [[2, 'sniper', 0.12], [3, 'kamikaze', 0.14], [4, 'support', 0.06], [5, 'phase', 0.12], [6, 'vortex', 0.05]];
 const COMBO_WINDOW = 2.6;
 const PLAYER_COLOR = '#00f0ff';
 
-function createPlayer() {
-  return {
+function createPlayer(shipId) {
+  const p = {
     x: ARENA.w / 2, y: ARENA.h / 2, vx: 0, vy: 0, r: 13,
     angle: -Math.PI / 2, aim: -Math.PI / 2, thrust: 0, alive: true,
     hp: 100, maxHp: 100, speed: 330, inv: 0,
@@ -31,8 +36,10 @@ function createPlayer() {
     level: 1, xp: 0, xpNext: xpFor(1), magnet: 130, slow: 0,
     orbitals: 0, orbSpeed: 3, orbAngle: 0, chain: 0, droneCount: 0, drones: [],
     bounce: 0, explosive: 0, missiles: 0, missileCd: 1.5, nova: 0, novaCd: 1,
-    upg: {},
+    upg: {}, dashHit: new Set(),
   };
+  applyShip(p, shipId); // estadísticas base según la nave elegida
+  return p;
 }
 
 class Game {
@@ -48,6 +55,8 @@ class Game {
     this.mouse = { x: innerWidth / 2, y: innerHeight / 2 };
     this.aimMode = storage.get('neon.aim', 'auto');
     this.best = storage.get('neon.best', { score: 0, wave: 0, time: 0 });
+    this.shipId = progress.selected();
+    this.ult = 0; this.laser = null; this.laserSnd = null;
     this.state = 'menu';
     this.shakeAmt = 0; this.shakeX = 0; this.shakeY = 0; this.shakeR = 0;
     this.stars = Array.from({ length: 170 }, () => ({
@@ -65,6 +74,7 @@ class Game {
     this.ui.showScreen('menu');
     this.ui.setHud(false);
     this.ui.setMenuBest(this.best);
+    this.renderShips();
     this.ui.setMute(this.audio.muted);
     this.ui.setAim(this.aimMode);
 
@@ -93,6 +103,8 @@ class Game {
       if (e.repeat) return;
       this.keys.add(k);
       if (k === 'Space') this.tryDash();
+      else if (k === 'KeyE') this.fireUlt();
+      else if (this.state === 'menu' && (k === 'ArrowLeft' || k === 'ArrowRight')) this.cycleShip(k === 'ArrowRight' ? 1 : -1);
       else if (k === 'KeyM') this.toggleMute();
       else if (k === 'KeyQ') this.toggleAim();
       else if (k === 'Escape' || k === 'KeyP') this.togglePause();
@@ -107,6 +119,7 @@ class Game {
     addEventListener('mousedown', (e) => {
       this.audio.unlock();
       if (e.button === 2) this.tryDash();
+      else if (e.button === 1) { e.preventDefault(); this.fireUlt(); } // clic central
     });
     addEventListener('contextmenu', (e) => e.preventDefault());
   }
@@ -125,6 +138,158 @@ class Game {
     on('btn-mute', () => this.toggleMute());
     on('btn-aim', () => this.toggleAim());
     on('btn-pause', () => this.togglePause());
+    // Botón escondido del menú (◆ abajo a la izquierda): desbloquea todas las naves para probarlas
+    on('btn-secret', () => {
+      progress.unlockAll();
+      this.renderShips();
+      this.ui.unlockToast(shipById('techno'), 'TODAS LAS NAVES DESBLOQUEADAS', SHIPS.map((s) => s.name).join(' · '));
+      this.audio.unlockFanfare();
+    });
+  }
+
+  // ===================== Naves =====================
+  renderShips() {
+    this.ui.renderShipSelect(this.shipId, (id) => progress.isUnlocked(id), (id) => {
+      if (!id) { this.audio.hurt(); return; } // nave bloqueada
+      this.selectShip(id);
+    });
+  }
+
+  selectShip(id) {
+    if (!progress.isUnlocked(id) || id === this.shipId) return;
+    this.shipId = id;
+    progress.select(id);
+    this.audio.ui();
+    this.renderShips();
+    if (this.state === 'menu') this.reset(true); // el fondo del menú usa la nave elegida
+  }
+
+  cycleShip(dir) {
+    const open = SHIPS.filter((s) => progress.isUnlocked(s.id));
+    const i = open.findIndex((s) => s.id === this.shipId);
+    this.selectShip(open[(i + dir + open.length) % open.length].id);
+  }
+
+  // Desbloqueo en plena partida: guarda el progreso y lo anuncia
+  unlockShip(id) {
+    if (this.demo || !progress.unlock(id)) return;
+    this.ui.unlockToast(shipById(id));
+    this.audio.unlockFanfare();
+  }
+
+  // ===================== Habilidad definitiva: rayo láser =====================
+  addUlt(v) {
+    if (this.demo || this.laser || !this.player.alive) return;
+    const was = this.ult >= 100;
+    this.ult = Math.min(100, this.ult + v);
+    if (!was && this.ult >= 100) {
+      const p = this.player;
+      this.fx.text(p.x, p.y - 48, '¡SOBRECARGA LISTA!', { color: '#ffd000', size: 16, crit: true, life: 1.4, vy: -40 });
+      this.fx.ring(p.x, p.y, { radius: 110, color: '#ffd000', width: 3, life: 0.5 });
+      this.audio.ultReady();
+    }
+  }
+
+  fireUlt() {
+    const p = this.player;
+    if (this.state !== 'playing' || this.demo || !p.alive || this.laser || this.ult < 100) return;
+    this.ult = 0;
+    this.laser = { t: LASER_TIME, max: LASER_TIME, angle: p.aim, tick: 0, len: 0 };
+    this.audio.ultStart();
+    this.laserSnd = this.audio.laserBeam();
+    this.addShake(0.5);
+    this.fx.flash(p.x, p.y, 140, p.color, 0.3);
+    this.fx.ring(p.x, p.y, { radius: 220, color: '#ffffff', width: 6, life: 0.4 });
+    this.addWarp(p.x, p.y, 320, -70);
+  }
+
+  stopLaser() {
+    this.laser = null;
+    if (this.laserSnd) { this.laserSnd.stop(); this.laserSnd = null; }
+  }
+
+  // Origen y fin del rayo (recortado contra las paredes de la arena)
+  laserSegment() {
+    const p = this.player, L = this.laser;
+    const ca = Math.cos(L.angle), sa = Math.sin(L.angle);
+    const x1 = p.x + ca * 20, y1 = p.y + sa * 20;
+    const tx = ca > 0 ? (ARENA.w - x1) / ca : ca < 0 ? -x1 / ca : Infinity;
+    const ty = sa > 0 ? (ARENA.h - y1) / sa : sa < 0 ? -y1 / sa : Infinity;
+    const len = Math.min(L.len, tx, ty);
+    return [x1, y1, x1 + ca * len, y1 + sa * len, ca, sa];
+  }
+
+  updateLaser(dt) {
+    const L = this.laser;
+    if (!L) return;
+    const p = this.player;
+    if (!p.alive) { this.stopLaser(); return; }
+    if (!this.laserSnd) this.laserSnd = this.audio.laserBeam(); // se reanuda tras una pausa
+    L.t -= dt;
+    L.angle += angleDiff(L.angle, p.aim) * (1 - Math.exp(-dt * 3.5)); // gira suavemente con el apuntado
+    L.len = Math.min(2400, L.len + 9000 * dt);
+    this.shakeAmt = Math.max(this.shakeAmt, 0.32);
+    const [x1, y1, x2, y2, ca, sa] = this.laserSegment();
+    p.vx -= ca * 500 * dt; p.vy -= sa * 500 * dt; // retroceso
+
+    L.tick -= dt;
+    if (L.tick <= 0) {
+      L.tick = 0.1;
+      const dmg = LASER_DPS * p.dmgMult * 0.1;
+      for (const e of this.enemies.slice()) {
+        if (!e.active) continue;
+        if (distSeg2(e.x, e.y, x1, y1, x2, y2) < (e.r + LASER_WIDTH) ** 2) {
+          this.damageEnemy(e, dmg, { kx: ca, ky: sa, knock: 0.7, color: '#fff3b0' });
+          this.fx.spark(e.x, e.y, { count: 7, angle: L.angle + Math.PI, spread: 2.4, speed: 460, color: Math.random() < 0.5 ? '#ffffff' : p.color, life: 0.35 });
+        }
+      }
+      for (const b of this.enemyBullets) {
+        if (!b.dead && distSeg2(b.x, b.y, x1, y1, x2, y2) < (b.r + LASER_WIDTH) ** 2) {
+          b.dead = true;
+          this.fx.spark(b.x, b.y, { count: 3, color: b.color, speed: 200, life: 0.25 });
+        }
+      }
+    }
+    this.fx.spark(x2, y2, { count: 3, angle: L.angle + Math.PI, spread: 2.2, speed: 380, color: Math.random() < 0.5 ? '#ffffff' : p.color, life: 0.3 });
+    if (Math.random() < 0.5) this.fx.spark(x1, y1, { count: 1, angle: L.angle, spread: 1, speed: 300, color: '#ffffff', life: 0.2 });
+    if (L.t <= 0) {
+      this.fx.ring(x1, y1, { radius: 120, color: p.color, width: 4, life: 0.35 });
+      this.stopLaser();
+    }
+  }
+
+  drawLaser(c, t) {
+    const L = this.laser;
+    if (!L) return;
+    const p = this.player;
+    const [x1, y1, x2, y2, ca, sa] = this.laserSegment();
+    const fade = Math.min(1, L.t / 0.25, (L.max - L.t) / 0.1);
+    const flick = 0.85 + 0.15 * Math.sin(t * 70);
+    c.lineCap = 'round';
+    for (const [w, col, a] of [[90, p.color, 0.12], [56, p.color, 0.25], [30, p.color, 0.8], [12, '#ffffff', 1]]) {
+      c.globalAlpha = a * fade;
+      c.strokeStyle = col;
+      c.lineWidth = w * flick * (0.6 + 0.4 * fade);
+      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+    }
+    // hebras de energía ondulantes
+    const len = Math.hypot(x2 - x1, y2 - y1), nx = -sa, ny = ca;
+    for (let k = 0; k < 2; k++) {
+      c.beginPath();
+      for (let d = 0; d <= len; d += 30) {
+        const off = Math.sin(d * 0.03 - t * 40 + k * Math.PI) * 16 * fade;
+        const x = x1 + ca * d + nx * off, y = y1 + sa * d + ny * off;
+        if (d) c.lineTo(x, y); else c.moveTo(x, y);
+      }
+      c.globalAlpha = 0.55 * fade; c.strokeStyle = '#ffffff'; c.lineWidth = 2; c.stroke();
+    }
+    // destellos en la boca y el impacto
+    for (const [x, y, r] of [[x1, y1, 34], [x2, y2, 46]]) {
+      c.globalAlpha = 0.8 * fade;
+      c.beginPath(); c.arc(x, y, r * flick, 0, TAU); c.fillStyle = p.color; c.fill();
+      c.beginPath(); c.arc(x, y, r * 0.45, 0, TAU); c.fillStyle = '#ffffff'; c.fill();
+    }
+    c.globalAlpha = 1;
   }
 
   // ===================== Controles táctiles =====================
@@ -199,6 +364,19 @@ class Game {
     dashBtn.addEventListener('pointerup', up);
     dashBtn.addEventListener('pointercancel', up);
     dashBtn.addEventListener('pointerleave', up);
+
+    // Botón de la habilidad definitiva (versión móvil)
+    const ultBtn = document.getElementById('btn-ult-touch');
+    ultBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      this.audio.unlock();
+      ultBtn.classList.add('pressed');
+      this.fireUlt();
+    });
+    const upU = () => ultBtn.classList.remove('pressed');
+    ultBtn.addEventListener('pointerup', upU);
+    ultBtn.addEventListener('pointercancel', upU);
+    ultBtn.addEventListener('pointerleave', upU);
   }
 
   toggleMute() {
@@ -217,8 +395,8 @@ class Game {
   }
 
   togglePause() {
-    if (this.state === 'playing') { this.state = 'paused'; this.ui.showScreen('pause'); this.audio.ui(); }
-    else if (this.state === 'paused') { this.state = 'playing'; this.ui.showScreen(null); this.audio.ui(); }
+    if (this.state === 'playing') { this.state = 'paused'; this.ui.showScreen('pause'); this.audio.ui(); this.audio.duck(true); }
+    else if (this.state === 'paused') { this.state = 'playing'; this.ui.showScreen(null); this.audio.ui(); this.audio.duck(false); }
   }
 
   startGame() {
@@ -229,21 +407,28 @@ class Game {
     this.ui.renderUpgradeIcons(this.player);
     this.audio.unlock();
     this.audio.select();
-    this.ui.banner('OLEADA 1', 'SOBREVIVE');
+    this.audio.duck(false);
+    this.audio.setMusic('normal');
+    this.ui.banner('OLEADA 1', shipById(this.shipId).name);
   }
 
   toMenu() {
     this.reset(true);
     this.state = 'menu';
+    this.audio.setMusic(null);
+    this.audio.duck(false);
     this.ui.setHud(false);
     this.ui.showScreen('menu');
     this.ui.setMenuBest(this.best);
+    this.renderShips();
   }
 
   reset(demo) {
     this.demo = demo;
     this.audio.silent = demo;
-    this.player = createPlayer();
+    this.stopLaser();
+    this.ult = 0;
+    this.player = createPlayer(this.shipId);
     this.enemies = []; this.bullets = []; this.enemyBullets = []; this.gems = []; this.warps = []; this.missiles = [];
     this.bossGroup = null; this.vortices = []; this.introType = null;
     this.runId = (this.runId || 0) + 1; // invalida banners programados de partidas anteriores
@@ -278,6 +463,9 @@ class Game {
     this.render();
     if (!this.demo) this.ui.updateHUD(this);
 
+    // El sonido del rayo se corta en pausa / mejora y se reanuda al volver
+    if (this.laserSnd && this.state !== 'playing') { this.laserSnd.stop(); this.laserSnd = null; }
+
     const showTouch = this.touch && this.state === 'playing';
     if (showTouch !== this._touchShown) {
       this._touchShown = showTouch;
@@ -306,6 +494,7 @@ class Game {
     this.vortices = this.enemies.filter((e) => e.type === 'vortex' && e.active);
     this.updatePlayer(dt);
     this.updateWeapons(dt);
+    this.updateLaser(dt);
     this.updateBullets(dt);
     this.updateMissiles(dt);
     this.updateEnemies(dt);
@@ -408,10 +597,11 @@ class Game {
     p.dashT = p.dashDur;
     p.dashCd = p.dashMax;
     p.ghostT = 0;
+    p.dashHit.clear();
     this.audio.dash();
     this.addShake(0.12);
-    this.fx.ring(p.x, p.y, { radius: 60, color: PLAYER_COLOR, width: 3, life: 0.3 });
-    this.fx.spark(p.x, p.y, { count: 14, angle: Math.atan2(-p.dashY, -p.dashX), spread: 1.2, speed: 380, color: PLAYER_COLOR, life: 0.4 });
+    this.fx.ring(p.x, p.y, { radius: p.dashRam ? 90 : 60, color: p.color, width: 3, life: 0.3 });
+    this.fx.spark(p.x, p.y, { count: 14, angle: Math.atan2(-p.dashY, -p.dashX), spread: 1.2, speed: 380, color: p.color, life: 0.4 });
     this.addWarp(p.x, p.y, 150, -25);
   }
 
@@ -446,8 +636,24 @@ class Game {
       p.ghostT -= dt;
       if (p.ghostT <= 0) {
         p.ghostT = 0.018;
-        const hue = Math.random() < 0.5 ? PLAYER_COLOR : '#ff2bd6';
-        this.fx.ghost(p.x, p.y, p.angle, hue, 1.05);
+        const hue = Math.random() < 0.5 ? p.color : '#ff2bd6';
+        this.fx.ghost(p.x, p.y, p.angle, hue, p.r / 13 * 1.05, p.ship);
+      }
+      // TITÁN: el dash embiste, daña y aparta a los enemigos que atraviesa
+      if (p.dashRam) {
+        for (const e of this.enemies) {
+          if (!e.active || p.dashHit.has(e.id)) continue;
+          const rr = e.r + p.r + 12;
+          if (dist2(e.x, e.y, p.x, p.y) < rr * rr) {
+            p.dashHit.add(e.id);
+            // empuje lateral: hacia el lado del enemigo respecto a la trayectoria
+            const side = Math.sign((e.x - p.x) * -p.dashY + (e.y - p.y) * p.dashX) || 1;
+            const kx = -p.dashY * side + p.dashX * 0.6, ky = p.dashX * side + p.dashY * 0.6;
+            this.damageEnemy(e, 40 * p.dmgMult, { kx, ky, knock: 5, color: '#ffb15c' });
+            this.fx.spark(e.x, e.y, { count: 10, color: '#ff9100', speed: 380, life: 0.35 });
+            this.audio.pop();
+          }
+        }
       }
       if (p.dashT <= 0) {
         p.vx *= 0.3; p.vy *= 0.3;
@@ -455,7 +661,7 @@ class Game {
       }
     } else {
       const k = 1 - Math.exp(-dt * (il > 0.01 ? 11 : 7));
-      const spd = p.speed * (1 - p.slow);
+      const spd = p.speed * (1 - p.slow) * (this.laser ? 0.6 : 1); // más lento mientras dispara el rayo
       p.vx += (ix * spd - p.vx) * k;
       p.vy += (iy * spd - p.vy) * k;
     }
@@ -499,10 +705,10 @@ class Game {
       const mx = p.x + Math.cos(p.aim) * 18, my = p.y + Math.sin(p.aim) * 18;
       for (let i = 0; i < n; i++) {
         const a = p.aim + (n > 1 ? -spread / 2 + (spread * i) / (n - 1) : 0) + rand(-0.025, 0.025);
-        this.spawnBullet(mx, my, a, p.bulletSpeed, p.dmg * p.dmgMult, '#a8fdff', p.pierce, true);
+        this.spawnBullet(mx, my, a, p.bulletSpeed, p.dmg * p.dmgMult, p.bulletColor, p.pierce, true);
       }
-      this.fx.spark(mx, my, { count: 3, angle: p.aim, spread: 0.7, speed: 420, color: '#d8ffff', life: 0.12, size: 1.5 });
-      this.fx.flash(mx, my, 14, PLAYER_COLOR, 0.06);
+      this.fx.spark(mx, my, { count: 3, angle: p.aim, spread: 0.7, speed: 420, color: '#ffffff', life: 0.12, size: 1.5 });
+      this.fx.flash(mx, my, 14, p.color, 0.06);
       p.vx -= Math.cos(p.aim) * 14; p.vy -= Math.sin(p.aim) * 14; // retroceso
       this.audio.shoot(1);
     }
@@ -769,7 +975,7 @@ class Game {
     if (Math.random() < (e.def.big ? 0.15 : 0.02)) this.gems.push({ x: e.x, y: e.y, vx: rand(-60, 60), vy: rand(-60, 60), val: 0, heal: 15, pull: false, pt: 0, t: 0 });
     this.registerKill(e);
 
-    if (e.type === 'splitter' && e.gen < 2) {
+    if (e.type === 'splitter' && e.gen < 1) { // se divide una sola vez (antes dos)
       const a = rand(TAU);
       for (let k = 0; k < 2; k++) {
         const ang = a + k * Math.PI;
@@ -789,6 +995,7 @@ class Game {
     this.comboT = COMBO_WINDOW;
     this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo);
     this.score += Math.round(e.score * this.mult);
+    this.addUlt(e.isBoss ? ULT_PER_BOSS : ULT_PER_KILL);
     if (this.combo % 10 === 0 && !this.demo) {
       this.audio.combo(this.combo / 10);
       const p = this.player;
@@ -842,9 +1049,11 @@ class Game {
     this.dyingT = 1.5;
     this.hitStop = 0.18;
     this.addShake(1);
-    this.fx.explosion(p.x, p.y, PLAYER_COLOR, 2.2);
+    this.fx.explosion(p.x, p.y, p.color, 2.2);
     this.fx.explosion(p.x, p.y, '#ff2bd6', 1.4);
     this.addWarp(p.x, p.y, 500, 90);
+    this.stopLaser();
+    this.audio.setMusic(null);
     this.audio.gameOver();
   }
 
@@ -1066,6 +1275,9 @@ class Game {
       this.fx.ring(m.x, m.y, { radius: 400, color: m.color, width: 6, life: 1.2 });
     }
     this.addShake(0.6);
+    // Alerta + música de jefe (más rápida, grave e intensa) mientras siga vivo
+    this.audio.bossAlert();
+    if (!this.demo) this.audio.setMusic('boss');
   }
 
   // 1 = primer jefe (oleada 3), 2 = segundo (oleada 6)...
@@ -1142,6 +1354,9 @@ class Game {
       this.ui.banner('JEFE DERROTADO', `+${total.toLocaleString('es-ES')} PUNTOS · ¡SIGUE SOBREVIVIENDO!`, 'gold');
     }
     this.bossGroup = null;
+    if (!this.demo) this.audio.setMusic('normal');
+    // Desbloqueos: primer jefe -> TITÁN · Gemelos Binarios -> TECNOMANTE
+    this.unlockShip(g && g.twins ? 'techno' : 'titan');
     this.startWave(this.wave + 1, 4.5);
   }
 
@@ -1168,6 +1383,7 @@ class Game {
     if (type === 'support') return 2;
     if (type === 'vortex') return 1 + Math.floor(this.wave / 9);
     if (type === 'sniper') return 3 + Math.floor(this.wave / 6);
+    if (type === 'splitter') return 3 + Math.floor(this.wave / 4);
     return Infinity;
   }
 
@@ -1176,7 +1392,7 @@ class Game {
     const cap = this.typeCap(type);
     if (cap === Infinity) return type;
     let n = 0;
-    for (const e of this.enemies) if (e.type === type && !e.dead) n++;
+    for (const e of this.enemies) if (e.type === type && !e.dead && !e.gen) n++;
     return n < cap ? type : 'fast';
   }
 
@@ -1190,6 +1406,7 @@ class Game {
     this.bossSpawnT = this.wd.boss ? 3 : 0;
     this.introType = this.wd.intro;
     if (this.demo || this.state !== 'playing') return;
+    if (n >= 5) this.unlockShip('titan'); // superó la oleada 4
     this.fx.ring(this.player.x, this.player.y, { radius: 300, color: '#00f0ff', width: 3, life: 0.8 });
     const delay = breakT ? 2600 : 0;
     const info = this.wd.intro && NEW_INFO[this.wd.intro];
@@ -1283,16 +1500,19 @@ class Game {
     this.fx.spark(g.x, g.y, { count: 3, color: this.gemColor(g.val), speed: 120, life: 0.25 });
     this.score += g.val * 2;
     p.xp += g.val;
+    this.addUlt(g.val * ULT_PER_XP);
     while (p.xp >= p.xpNext) {
       p.xp -= p.xpNext;
       p.level++;
       p.xpNext = xpFor(p.level);
       this.pendingLevels++;
     }
+    if (p.level >= 15) this.unlockShip('techno');
     if (this.pendingLevels > 0 && (this.state === 'playing' || this.demo)) this.openLevelUp();
   }
 
-  gemColor(v) { return v >= 5 ? '#ff2bd6' : v >= 3 ? '#39ff14' : '#00f0ff'; }
+  // Gemas en tonos dorados: ningún enemigo usa este color, así no se confunden
+  gemColor(v) { return v >= 5 ? '#fff2b3' : v >= 3 ? '#ffc400' : '#ffe45c'; }
 
   openLevelUp() {
     const p = this.player;
@@ -1302,6 +1522,7 @@ class Game {
     }
     this.state = 'levelup';
     this.audio.levelUp();
+    this.audio.duck(true);
     this.fx.ring(p.x, p.y, { radius: 200, color: '#ffe600', width: 5, life: 0.6 });
     const choices = rollChoices(p, 3);
     this.ui.showLevelUp(choices, p, (u) => {
@@ -1312,6 +1533,7 @@ class Game {
       if (this.pendingLevels > 0) { this.openLevelUp(); return; }
       this.ui.showScreen(null);
       this.state = 'playing';
+      this.audio.duck(false);
       // Nova de subida de nivel: aleja a los enemigos cercanos
       p.inv = Math.max(p.inv, 0.5);
       this.fx.ring(p.x, p.y, { radius: 260, color: '#ffe600', width: 6, life: 0.5 });
@@ -1352,6 +1574,7 @@ class Game {
     this.drawEnemyBullets(c, t);
     this.drawBullets(c);
     this.drawMissiles(c);
+    this.drawLaser(c, t);
     this.drawPlayer(c, t);
     this.fx.draw(c);
     c.restore();
@@ -1447,11 +1670,23 @@ class Game {
         glowStroke(c, '#39ff14', 3, 0.35);
         continue;
       }
+      // Destello de 4 puntas dorado con halo pulsante y núcleo blanco
       const col = this.gemColor(g.val);
-      const r = g.val >= 5 ? 8 : g.val >= 3 ? 6.5 : 5;
-      polyPath(c, g.x, g.y, r, 4, t * 2 + g.t);
-      c.globalAlpha = 0.35; c.fillStyle = col; c.fill(); c.globalAlpha = 1;
-      glowStroke(c, col, 1.5, 0.3);
+      const r = (g.val >= 5 ? 11 : g.val >= 3 ? 9 : 7) * (1 + Math.sin(t * 6 + g.t * 3) * 0.12);
+      const rot = Math.sin(t * 2 + g.t) * 0.4;
+      c.globalAlpha = 0.18;
+      c.beginPath(); c.arc(g.x, g.y, r * 1.5, 0, TAU); c.fillStyle = col; c.fill();
+      c.globalAlpha = 1;
+      c.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = rot + (i / 8) * TAU, rr = i % 2 ? r * 0.32 : r;
+        const x = g.x + Math.cos(a) * rr, y = g.y + Math.sin(a) * rr;
+        if (i) c.lineTo(x, y); else c.moveTo(x, y);
+      }
+      c.closePath();
+      c.globalAlpha = 0.55; c.fillStyle = col; c.fill(); c.globalAlpha = 1;
+      glowStroke(c, col, 1.3, 0.3);
+      c.beginPath(); c.arc(g.x, g.y, r * 0.22, 0, TAU); c.fillStyle = '#ffffff'; c.fill();
     }
   }
 
@@ -1534,9 +1769,13 @@ class Game {
     c.fillStyle = '#ff6a00'; c.fill();
 
     // Nave
-    shipPath(c, p.x, p.y, p.angle, 1);
-    c.save(); c.globalAlpha *= 0.25; c.fillStyle = PLAYER_COLOR; c.fill(); c.restore();
-    glowStroke(c, p.dashT > 0 ? '#ffffff' : PLAYER_COLOR, 2.5, 0.3);
+    shipPath(c, p.x, p.y, p.angle, p.r / 13, p.ship);
+    c.save(); c.globalAlpha *= 0.25; c.fillStyle = p.color; c.fill(); c.restore();
+    glowStroke(c, p.dashT > 0 || this.laser ? '#ffffff' : p.color, 2.5, 0.3);
+    if (p.dashRam && p.dashT > 0) { // el Titán embiste con un escudo frontal
+      c.beginPath(); c.arc(p.x, p.y, p.r + 12, p.angle - 1.1, p.angle + 1.1);
+      glowStroke(c, '#ff9100', 3, 0.4);
+    }
     c.beginPath(); c.arc(p.x + Math.cos(p.angle) * 3, p.y + Math.sin(p.angle) * 3, 2.5, 0, TAU);
     c.fillStyle = '#ffffff'; c.fill();
     c.globalAlpha = 1;

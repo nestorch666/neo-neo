@@ -52,8 +52,8 @@ export class FX {
     });
   }
 
-  ghost(x, y, angle, color = '#00f0ff', scale = 1) {
-    this.ghosts.push({ x, y, angle, color, scale, life: 0.32, max: 0.32 });
+  ghost(x, y, angle, color = '#00f0ff', scale = 1, shape = 'vanguard') {
+    this.ghosts.push({ x, y, angle, color, scale, shape, life: 0.32, max: 0.32 });
   }
 
   bolt(x1, y1, x2, y2, color = '#b388ff', life = 0.18) {
@@ -169,7 +169,7 @@ export class FX {
 
     for (const g of this.ghosts) {
       c.globalAlpha = (g.life / g.max) * 0.55;
-      shipPath(c, g.x, g.y, g.angle, g.scale * (0.9 + 0.3 * (1 - g.life / g.max)));
+      shipPath(c, g.x, g.y, g.angle, g.scale * (0.9 + 0.3 * (1 - g.life / g.max)), g.shape);
       glowStroke(c, g.color, 2, 0.35);
     }
 

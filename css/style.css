@@ -235,6 +235,84 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .over-upg { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; min-height: 30px; }
 .btn-row { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
 
+/* ---------- Sobrecarga / habilidad definitiva ---------- */
+.hud-ult { position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%); width: 300px; text-align: center; }
+.ult-lbl { font-size: 10px; letter-spacing: .3em; color: #ffcf6b; margin-bottom: 5px; }
+.ult-lbl .key { font-size: 8px; padding: 1px 4px; }
+.bar.ult { height: 8px; border-color: rgba(255,180,0,.4); clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%); }
+.bar.ult .fill { background: linear-gradient(90deg, #ff6a00, #ffd000); transition: transform .2s linear; }
+.hud-ult.ready .ult-lbl { color: #fff; text-shadow: 0 0 8px #ffd000, 0 0 18px #ff6a00; animation: warnBlink .6s steps(2) infinite; }
+.hud-ult.ready .bar.ult { border-color: #ffd000; box-shadow: 0 0 16px #ffb000; }
+.hud-ult.ready .bar.ult .fill { background: linear-gradient(90deg, #fff1a8, #fff, #fff1a8); background-size: 200% 100%; animation: ultShine .6s linear infinite; }
+.hud-ult.firing .bar.ult .fill { background: #fff; transition: none; box-shadow: 0 0 14px #fff; }
+@keyframes ultShine { to { background-position: -200% 0; } }
+
+#btn-ult-touch {
+  --cd: 0;
+  position: absolute; right: calc(40px + env(safe-area-inset-right)); bottom: calc(150px + env(safe-area-inset-bottom));
+  width: 72px; height: 72px; border-radius: 50%;
+  font-family: var(--font-display); font-weight: 900; font-size: 13px; letter-spacing: .12em; color: #ffcf6b;
+  background:
+    radial-gradient(circle, rgba(5,1,13,.85) 56%, transparent 58%),
+    conic-gradient(#ffb000 calc(var(--cd) * 360deg), rgba(255,255,255,.08) 0);
+  border: 2px solid rgba(255,176,0,.35); opacity: .7; touch-action: none;
+}
+#btn-ult-touch.ready { color: #fff; border-color: #ffd000; opacity: 1; box-shadow: 0 0 26px #ffb000; text-shadow: 0 0 8px #ffd000; animation: breathe 0.9s ease-in-out infinite; }
+#btn-ult-touch.pressed { transform: scale(.9); }
+#btn-ult-touch span { pointer-events: none; }
+body.touch .hud-ult { bottom: calc(18px + env(safe-area-inset-bottom)); width: min(200px, 40vw); }
+
+/* ---------- Selector de naves ---------- */
+.ship-select { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 2px 0 6px; }
+.ship-card {
+  --c: var(--cyan);
+  position: relative; width: 168px; padding: 12px 10px 10px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: rgba(5,1,13,.6);
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  font-family: var(--font-ui); transition: transform .15s, box-shadow .15s, border-color .15s, background .15s;
+}
+.ship-card:hover { transform: translateY(-3px); }
+.ship-card.sel { border-color: var(--c); background: color-mix(in srgb, var(--c) 14%, rgba(5,1,13,.75)); box-shadow: 0 0 22px color-mix(in srgb, var(--c) 55%, transparent), inset 0 0 18px color-mix(in srgb, var(--c) 20%, transparent); }
+.ship-card.sel::after { content: 'SELECCIONADA'; position: absolute; top: 6px; right: 8px; font-family: var(--font-display); font-size: 7px; letter-spacing: .2em; color: #000; background: var(--c); padding: 1px 5px; }
+.sc-icon { width: 52px; height: 52px; filter: drop-shadow(0 0 6px var(--c)); }
+.sc-icon svg { width: 100%; height: 100%; }
+.sc-name { font-family: var(--font-display); font-weight: 900; font-size: 13px; letter-spacing: .12em; color: #fff; text-shadow: 0 0 8px var(--c); }
+.sc-tag { font-family: var(--font-display); font-size: 8px; letter-spacing: .3em; color: var(--c); }
+.sc-stats { font-size: 13px; line-height: 1.15; color: #c9d2ff; min-height: 30px; }
+.ship-card.locked { cursor: not-allowed; border-color: rgba(255,255,255,.15); }
+.ship-card.locked .sc-icon { filter: grayscale(1) brightness(.5); }
+.ship-card.locked .sc-name { color: #777; text-shadow: none; }
+.sc-lock { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.15; color: #ffb3c1; text-align: left; min-height: 30px; }
+.sc-lock svg { width: 18px; height: 18px; flex: none; color: #ff3355; }
+.ship-card.denied { animation: denied .35s; }
+@keyframes denied { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+
+.secret-btn { position: absolute; left: 10px; bottom: 8px; width: 26px; height: 26px; font-size: 12px; color: var(--dim); opacity: .14; transition: opacity .2s; }
+.secret-btn:hover, .secret-btn:focus-visible { opacity: .7; }
+
+/* ---------- Notificación de nave desbloqueada ---------- */
+#unlock-toast {
+  position: fixed; left: 50%; top: 62%; z-index: 25; pointer-events: none; opacity: 0;
+  display: flex; align-items: center; gap: 16px; padding: 14px 26px 14px 18px;
+  border: 2px solid var(--c, var(--yellow)); background: rgba(5,1,13,.88);
+  box-shadow: 0 0 30px var(--c, var(--yellow)), inset 0 0 24px color-mix(in srgb, var(--c, #ffe600) 25%, transparent);
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  transform: translateX(-50%);
+}
+#unlock-toast.show { animation: toast 4.2s cubic-bezier(.2,1.3,.4,1) forwards; }
+@keyframes toast {
+  0% { opacity: 0; transform: translateX(-50%) scale(.4) rotate(-4deg); filter: brightness(3); }
+  10% { opacity: 1; transform: translateX(-50%) scale(1.08); filter: brightness(1.6); }
+  16% { transform: translateX(-50%) scale(1); filter: none; }
+  85% { opacity: 1; transform: translateX(-50%) scale(1); }
+  100% { opacity: 0; transform: translateX(-50%) translateY(-30px); }
+}
+.ut-ship { width: 56px; height: 56px; filter: drop-shadow(0 0 10px var(--c)); animation: utSpin 1.2s ease-in-out infinite alternate; }
+.ut-ship svg { width: 100%; height: 100%; }
+@keyframes utSpin { from { transform: rotate(-8deg); } to { transform: rotate(8deg) scale(1.08); } }
+.ut-title { font-family: var(--font-display); font-weight: 900; font-size: clamp(14px, 2.4vw, 22px); letter-spacing: .14em; color: #fff; text-shadow: 0 0 10px var(--yellow), 0 0 26px #ff9100; animation: warnBlink .3s steps(2) 6; }
+.ut-name { font-family: var(--font-display); font-weight: 700; font-size: 14px; letter-spacing: .35em; color: var(--c); margin-top: 4px; }
+
 /* ---------- Controles táctiles ---------- */
 html, body { touch-action: manipulation; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
 canvas#game, #touch-ui { touch-action: none; }
@@ -301,6 +379,14 @@ body.touch .combo-timer { margin: 6px auto 0; }
   .hud-tr { right: 12px; top: 12px; }
   .hud-tr .row.big b { font-size: 20px; }
   #boss-bar { top: 70px; width: 80vw; }
+  .ship-select { gap: 6px; }
+  .ship-select { flex-wrap: nowrap; }
+  .ship-card { width: calc((100vw - 64px) / 3); min-width: 0; padding: 10px 5px 8px; }
+  .ship-card.sel::after { display: none; }
+  .sc-icon { width: 40px; height: 40px; }
+  .sc-name { font-size: 10px; letter-spacing: .06em; }
+  .sc-stats, .sc-lock { font-size: 11px; }
+  .sc-lock svg { width: 14px; height: 14px; }
   body.touch #combo { top: 118px; }
 }
 @media (max-height: 500px) {
@@ -315,4 +401,10 @@ body.touch .combo-timer { margin: 6px auto 0; }
   .title .t1 { font-size: 32px; } .title .t2 { font-size: 46px; }
   #stick { top: calc(100% - 100px); left: 100px; }
   #btn-dash-touch { width: 80px; height: 80px; bottom: 24px; }
+  #btn-ult-touch { width: 62px; height: 62px; bottom: 24px; right: 124px; }
+  .ship-card { padding: 6px; gap: 2px; }
+  .sc-icon { width: 32px; height: 32px; }
+  .sc-stats, .sc-lock { min-height: 0; font-size: 11px; }
+  .subtitle { margin-bottom: 4px; }
+  .hint { display: none; }
 }

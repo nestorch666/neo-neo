@@ -55,6 +55,11 @@
       <div class="combo-timer"><div id="combo-fill"></div></div>
     </div>
 
+    <div class="hud-ult" id="ult-hud">
+      <div class="ult-lbl"><span id="ult-label">SOBRECARGA</span> <span class="key kb-only">E</span><span class="key kb-only">CLIC CENTRAL</span></div>
+      <div class="bar ult"><div class="fill" id="ult-fill"></div></div>
+    </div>
+
     <div class="hud-bottom">
       <div class="dash-lbl">DASH <span class="key">ESPACIO</span></div>
       <div class="bar dash" id="dash-bar"><div class="fill" id="dash-fill"></div></div>
@@ -66,6 +71,7 @@
     <div id="stick-zone"></div>
     <div id="stick"><div id="stick-knob"></div></div>
     <button id="btn-dash-touch" aria-label="Dash"><span>DASH</span></button>
+    <button id="btn-ult-touch" aria-label="Rayo definitivo"><span>ULT</span></button>
   </div>
 
   <!-- Botones discretos -->
@@ -85,12 +91,22 @@
 
   <div id="banner"><div id="banner-title"></div><div id="banner-sub"></div></div>
 
+  <!-- Notificación de nave desbloqueada -->
+  <div id="unlock-toast">
+    <div class="ut-ship" id="ut-ship"></div>
+    <div class="ut-text">
+      <div class="ut-title" id="ut-title">¡NUEVA NAVE DESBLOQUEADA!</div>
+      <div class="ut-name" id="ut-name"></div>
+    </div>
+  </div>
+
   <!-- Pantalla de inicio -->
   <div id="screen-menu" class="screen menu">
     <div class="menu-inner">
       <div class="pre-title">// SIMULACIÓN DE COMBATE v2.077</div>
       <h1 class="title"><span class="t1" data-text="NEON">NEON</span><span class="t2" data-text="OVERDRIVE">OVERDRIVE</span></h1>
       <div class="subtitle">SHOOTER ARCADE DE SUPERVIVENCIA</div>
+      <div class="ship-select" id="ship-select"></div>
       <button class="btn primary" id="btn-play">INICIAR <span class="key kb-only">ENTER</span></button>
       <div class="menu-best" id="menu-best"></div>
       <div class="controls kb-only">
@@ -98,14 +114,18 @@
         <div><span class="key">ESPACIO</span><span class="key">CLIC DER.</span> Dash invulnerable</div>
         <div><span class="key">Q</span> Apuntado auto / ratón</div>
         <div><span class="key">M</span> Audio &nbsp; <span class="key">ESC</span> Pausa</div>
+        <div><span class="key">E</span><span class="key">CLIC CENTRAL</span> Rayo definitivo</div>
+        <div><span class="key">←</span><span class="key">→</span> Elegir nave</div>
       </div>
       <div class="controls touch-only">
         <div><span class="key">PAD</span> Arrastra el pulgar en cualquier punto para moverte</div>
         <div><span class="key">DASH</span> Botón derecho: impulso invulnerable</div>
         <div><span class="key">AUTO</span> El apuntado y el disparo son automáticos</div>
+        <div><span class="key">ULT</span> Rayo definitivo cuando la sobrecarga llega al 100 %</div>
       </div>
       <div class="hint">El disparo es automático. Recoge gemas, encadena combos y sobrevive hasta el jefe de la oleada 3.</div>
     </div>
+    <button class="secret-btn" id="btn-secret" aria-label="Desbloquear todas las naves" title="">◆</button>
   </div>
 
   <!-- Subida de nivel -->

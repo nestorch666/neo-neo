@@ -638,7 +638,7 @@ export class Boss {
       case 'summonTele':
         if (this.stateT <= 0) {
           for (const [sx, sy] of this.summonPts) {
-            g.spawnEnemy(Math.random() < 0.25 ? 'splitter' : 'fast', sx, sy, { instant: true });
+            g.spawnEnemy(Math.random() < 0.1 ? 'splitter' : 'fast', sx, sy, { instant: true });
             g.fx.explosion(sx, sy, '#ff2bd6', 0.4);
           }
           g.audio.explode(0.6);
