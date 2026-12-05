@@ -2,6 +2,7 @@
 import { fmtNum, fmtTime } from './utils.js';
 import { ALL_UPGRADES } from './upgrades.js';
 import { SHIPS, shipSVG, LOCK_SVG } from './ships.js';
+import { WORLDS, worldProgress } from './worlds.js';
 
 const $ = (id) => document.getElementById(id);
 const IDS = [
@@ -11,7 +12,7 @@ const IDS = [
   'screen-menu', 'screen-levelup', 'screen-pause', 'screen-over', 'menu-best', 'btn-mute', 'btn-aim', 'aim-label',
   'damage-flash', 'btn-dash-touch', 'btn-ult-touch', 'ult-hud', 'ult-fill', 'ult-label',
   'btn-reroll', 'reroll-count',
-  'ship-select', 'unlock-toast', 'ut-ship', 'ut-name', 'ut-title', 'over-title', 'over-stats', 'over-record', 'over-score', 'over-upg',
+  'ship-select', 'world-select', 'over-unlock', 'btn-restart', 'unlock-toast', 'ut-ship', 'ut-name', 'ut-title', 'over-title', 'over-stats', 'over-record', 'over-score', 'over-upg',
 ];
 
 export class UI {
@@ -68,7 +69,7 @@ export class UI {
     if (this.cache.low !== low) { this.cache.low = low; this.el['hp-fill'].parentElement.classList.toggle('low', low); }
     this.bar('xp-fill', p.xp / p.xpNext);
     this.text('lvl', String(p.level));
-    this.text('wave', String(g.wave));
+    this.text('wave', `${g.wave}/${g.world.lastWave}`);
     this.text('timer', fmtTime(g.time));
     this.text('score', fmtNum(g.score));
     this.text('best', fmtNum(Math.max(g.best.score, g.score)));
@@ -172,6 +173,29 @@ export class UI {
     }));
   }
 
+  // Selector de mundos del menú: los bloqueados o en construcción no se pueden elegir
+  renderWorldSelect(selected, onSelect) {
+    const el = this.el['world-select'];
+    el.innerHTML = WORLDS.map((w) => {
+      const open = worldProgress.isUnlocked(w.id);
+      const playable = open && w.ready;
+      const done = worldProgress.isCompleted(w.id);
+      const cls = ['world-chip', playable ? '' : 'locked', w.id === selected ? 'sel' : ''].join(' ');
+      const info = !open ? `${LOCK_SVG}<span>${w.req}</span>` : !w.ready ? `<span>${w.soon}</span>` : `<span>${w.desc}</span>`;
+      return `<button class="${cls}" data-id="${w.id}" style="--c:${w.color}" aria-pressed="${w.id === selected}">
+        <span class="wc-num">MUNDO ${w.id}${done ? ' <i class="wc-done" title="Completado">★</i>' : ''}</span>
+        <span class="wc-name">${playable ? w.name : open ? w.name : '???'}</span>
+        <span class="wc-info">${info}</span>
+      </button>`;
+    }).join('');
+    el.querySelectorAll('.world-chip').forEach((b) => b.addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      const id = +b.dataset.id;
+      if (!worldProgress.isPlayable(id)) { this.restartAnim(b, 'denied'); onSelect(null); return; }
+      onSelect(id);
+    }));
+  }
+
   unlockToast(ship, title = '¡NUEVA NAVE DESBLOQUEADA!', name = ship.name) {
     const t = this.el['unlock-toast'];
     t.style.setProperty('--c', ship.color);
@@ -230,11 +254,21 @@ export class UI {
     setTimeout(() => this.onPick && this.onPick(u), 260);
   }
 
-  showGameOver(g, stats, isRecord, victory) {
+  showGameOver(g, stats, isRecord, victory, nextWorld = null) {
     const t = this.el['over-title'];
-    t.textContent = victory ? 'SIMULACIÓN COMPLETADA' : 'SISTEMA DESTRUIDO';
+    t.textContent = victory ? `MUNDO ${g.world.id} COMPLETADO` : 'SISTEMA DESTRUIDO';
     t.className = 'glow-title ' + (victory ? 'victory' : 'danger');
     this.el['over-record'].classList.toggle('hidden', !isRecord);
+    // Primera victoria: anuncia el mundo que se desbloquea
+    const un = this.el['over-unlock'];
+    un.classList.toggle('hidden', !nextWorld);
+    if (nextWorld) {
+      un.style.setProperty('--c', nextWorld.color);
+      un.textContent = nextWorld.ready
+        ? `MUNDO ${nextWorld.id} DESBLOQUEADO · ${nextWorld.name}`
+        : `MUNDO ${nextWorld.id} DESBLOQUEADO · ${nextWorld.soon.toUpperCase()}`;
+    }
+    this.el['btn-restart'].firstChild.textContent = victory ? 'JUGAR DE NUEVO ' : 'REINICIAR ';
     const items = [
       ['TIEMPO', fmtTime(stats.time)],
       ['OLEADA', stats.wave],

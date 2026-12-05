@@ -292,6 +292,29 @@ body.touch .hud-ult { bottom: calc(18px + env(safe-area-inset-bottom)); width: m
 .ship-card.denied { animation: denied .35s; }
 @keyframes denied { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
 
+/* ---------- Selector de mundos ---------- */
+.world-select { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.world-chip {
+  --c: var(--cyan);
+  position: relative; min-width: 190px; padding: 7px 16px 8px; display: flex; flex-direction: column; align-items: center; gap: 1px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: rgba(5,1,13,.6);
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+  transition: transform .15s, box-shadow .15s, border-color .15s, background .15s;
+}
+.world-chip:hover { transform: translateY(-2px); }
+.world-chip.sel { border-color: var(--c); background: color-mix(in srgb, var(--c) 14%, rgba(5,1,13,.75)); box-shadow: 0 0 18px color-mix(in srgb, var(--c) 50%, transparent), inset 0 0 14px color-mix(in srgb, var(--c) 18%, transparent); }
+.wc-num { font-family: var(--font-display); font-size: 8px; letter-spacing: .35em; color: var(--c); }
+.wc-done { font-style: normal; color: var(--yellow); text-shadow: 0 0 6px var(--yellow); }
+.wc-name { font-family: var(--font-display); font-weight: 900; font-size: 12px; letter-spacing: .14em; color: #fff; text-shadow: 0 0 8px var(--c); }
+.wc-info { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #c9d2ff; }
+.wc-info svg { width: 13px; height: 13px; flex: none; color: #ff3355; }
+.world-chip.locked { cursor: not-allowed; border-color: rgba(255,255,255,.15); }
+.world-chip.locked .wc-num, .world-chip.locked .wc-name { color: #777; text-shadow: none; }
+.world-chip.locked .wc-info { color: #ffb3c1; }
+.world-chip.denied { animation: denied .35s; }
+.over-unlock { --c: var(--magenta); font-family: var(--font-display); font-weight: 700; font-size: 13px; letter-spacing: .25em; color: #fff; text-align: center;
+  padding: 6px 14px; border: 1px solid var(--c); box-shadow: 0 0 18px color-mix(in srgb, var(--c) 50%, transparent); text-shadow: 0 0 8px var(--c); }
+
 .secret-btn { position: absolute; left: 10px; bottom: 8px; width: 26px; height: 26px; font-size: 12px; color: var(--dim); opacity: .14; transition: opacity .2s; }
 .secret-btn:hover, .secret-btn:focus-visible { opacity: .7; }
 
@@ -388,6 +411,10 @@ body.touch .combo-timer { margin: 6px auto 0; }
   .ship-select { flex-wrap: nowrap; }
   .ship-card { width: calc((100vw - 64px) / 3); min-width: 0; padding: 10px 5px 8px; }
   .ship-card.sel::after { display: none; }
+  .world-select { gap: 6px; flex-wrap: nowrap; }
+  .world-chip { min-width: 0; width: calc((100vw - 48px) / 2); padding: 5px 6px 6px; }
+  .wc-name { font-size: 10px; letter-spacing: .06em; }
+  .wc-info { font-size: 11px; }
   .sc-icon { width: 40px; height: 40px; }
   .sc-name { font-size: 10px; letter-spacing: .06em; }
   .sc-stats, .sc-lock { font-size: 11px; }
@@ -409,6 +436,8 @@ body.touch .combo-timer { margin: 6px auto 0; }
   #btn-dash-touch { width: 80px; height: 80px; bottom: 24px; }
   #btn-ult-touch { width: 62px; height: 62px; bottom: 24px; right: 124px; }
   .ship-card { padding: 6px; gap: 2px; }
+  .world-chip { padding: 3px 10px 4px; }
+  .wc-info { display: none; }
   .sc-icon { width: 32px; height: 32px; }
   .sc-stats, .sc-lock { min-height: 0; font-size: 11px; }
   .subtitle { margin-bottom: 4px; }

@@ -8,11 +8,11 @@ export const SHIPS = [
   },
   {
     id: 'titan', name: 'TITÁN', tag: 'PESADA', color: '#ff9100',
-    stats: '+40% vida · 1 escudo orbital · Dash que daña y empuja', req: 'Supera la oleada 4 o vence al primer jefe',
+    stats: '+40% vida · 1 escudo orbital · Dash que daña y empuja', req: 'Vence al Hipernúcleo (Mundo 1)',
   },
   {
     id: 'techno', name: 'TECNOMANTE', tag: 'ENJAMBRE', color: '#b44dff',
-    stats: 'Disparo ligero · 2 drones permanentes · Imán +60%', req: 'Derrota a los Gemelos Binarios o alcanza el nivel 15',
+    stats: 'Disparo ligero · 2 drones permanentes · Imán +60%', req: 'Vence a los Gemelos Binarios (Mundo 1)',
   },
 ];
 

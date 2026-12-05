@@ -1,61 +1,44 @@
 // NEON OVERDRIVE — motor principal
 import { Synth } from './audio.js';
 import { FX } from './particles.js';
-import { Enemy, Boss, Twin, KAMI_R, SUPPORT_R, VORTEX_R, NEW_INFO } from './enemies.js';
+import { Enemy, Boss, Twin, Cartographer, KAMI_R, SUPPORT_R, VORTEX_R, NEW_INFO } from './enemies.js';
 import { rollChoices, applyUpgrade } from './upgrades.js';
 import { UI } from './ui.js';
 import { applyShip, shipById, progress, SHIPS } from './ships.js';
+import { WORLDS, worldById, worldProgress } from './worlds.js';
 import { TAU, rand, clamp, lerp, dist2, distSeg2, angleDiff, weightedPick, storage, polyPath, glowStroke, shipPath } from './utils.js';
 
 const ARENA = { w: 2400, h: 1600 };
+// Modo de pruebas: abre el juego con ?debug en la dirección (p. ej. http://127.0.0.1:8080/?debug)
+const DEBUG = new URLSearchParams(location.search).has('debug');
 // Experiencia necesaria para pasar del nivel L al L+1 (curva cuadrática empinada)
 // Nv2: 19 · Nv5: 190 acumulada · Nv10: ~1.200 · Nv15: ~3.600 (antes Nv10 costaba ~450)
 const xpFor = (L) => Math.round(10 + 6 * L + 3 * L * L);
-// Multiplicador de vida de los enemigos por oleada: 1.18^(n-1)
-// Ol.3: x1,39 · Ol.5: x1,94 · Ol.7: x2,70 · Ol.10: x4,43 · Ol.15: x10,1
-const HP_GROWTH = 1.18;
-const hpMultFor = (n) => Math.pow(HP_GROWTH, n - 1);
+// La configuración de cada mundo (enemigos, jefes, escoltas, tipos de oleada, curva de vida)
+// está en worlds.js; aquí quedan solo las reglas del motor, iguales en todos los mundos.
 
-// Enemigos base (oleada 1) y enemigos que se desbloquean uno por oleada
-// (los Fractal/divisores son escasos: con autoapuntado se acumulaban)
-const BASE_MIX = { fast: 0.46, splitter: 0.1, shooter: 0.22, tank: 0.12 };
 // Habilidad definitiva: carga por gema (por punto de XP) y por eliminación
-const ULT_PER_XP = 0.1, ULT_PER_KILL = 0.3, ULT_PER_BOSS = 12;
-const LASER_TIME = 2.5, LASER_DPS = 320, LASER_WIDTH = 34;
-// Nunca en una oleada de jefe: el jefe examina lo aprendido, no enseña nada nuevo
-const NEW_TYPES = [[2, 'sniper', 0.12], [4, 'kamikaze', 0.14], [5, 'support', 0.06], [6, 'phase', 0.12], [8, 'vortex', 0.05]];
-// Calendario por actos: jefe en la oleada 3 y después cada 4 (7, 11, 15...)
-//   acto = enseñar → enseñar → combinar → JEFE
-const isBossWave = (n) => n === 3 || (n >= 7 && (n - 3) % 4 === 0);
-// Escolta temática de cada jefe (complementa su pregunta sin tapar sus avisos)
-const BOSS_ESCORT = {
-  core: { fast: 0.75, splitter: 0.25 },  // Hipernúcleo: presión de movimiento, sin más balas
-  twins: { fast: 0.6, kamikaze: 0.4 },   // Gemelos: Detonadores que puedes llevar hasta ellos
-};
+// La ult es una herramienta táctica frecuente (~1 cada 20 s en oleadas normales), no un botón para saltarse al jefe.
+//   · Bajas: ULT_PER_KILL × factor de combo (×1 → ×2 con multiplicador x5, ver ultComboFactor)
+//   · Jefes: cada 1 % de la vida total del jefe (o de la pareja de Gemelos) suma ULT_PER_BOSS_PCT %
+//     → ~1 ult por fase. El daño del propio rayo no carga.
+const ULT_PER_XP = 0.2, ULT_PER_KILL = 0.75, ULT_PER_BOSS_PCT = 3;
+// Rayo: golpe corto (1,2 s, antes 2,5 s). Contra jefes hace el 40 % (≈5-13 % de la vida del Hipernúcleo).
+const LASER_TIME = 1.2, LASER_DPS = 320, LASER_WIDTH = 34, LASER_BOSS_MULT = 0.4;
+// Qué jefe sale en cada oleada lo decide el mundo (world.bosses). Sin rotación ni MK-n:
+// el último jefe del mundo cierra la partida con una victoria.
+const VICTORY_DELAY = 4; // s de celebración antes de la pantalla de victoria
+// Nombres de los jefes (catálogo compartido entre mundos)
+const BOSS_TITLE = { core: 'HIPERNÚCLEO Ω', twins: 'LOS GEMELOS BINARIOS', carto: 'EL CARTÓGRAFO' };
 const BOSS_LULL = 2; // s sin generar enemigos tras un cambio de fase del jefe
-// Escolta por fase del jefe (enemigos/s): fase 1 = duelo puro, fase 2 = entra poco a poco, fase 3 = examen
-const ESCORT_RATE = [0, 0, 0.45, 0.9];
+// Rayo de los Gemelos contra enemigos normales: daño × hpMult cada TWIN_BEAM_TICK s
+const TWIN_BEAM_ENEMY_DMG = 20, TWIN_BEAM_TICK = 0.4;
 // Forma de una oleada normal: subida (0-70 %) → PICO (ritmo final ×1,5 + enjambre) → RESPIRO (últimos s sin apariciones)
 const WAVE_SURGE_AT = 0.7;
 const WAVE_SURGE_MULT = 1.5;
 const WAVE_LULL = 3;
 const WAVE_RATE_COMP = 1.2; // compensa la menor duración (45 s → 32-33 s)
 const WAVE_BREAK = 2;       // pausa entre oleadas normales (antes 3 s)
-// Tipos de oleada (desde la 4). Cada uno hace una pregunta distinta al jugador.
-//   rate/max: multiplicadores sobre el ritmo y el tope de la oleada normal.
-//   La XP por segundo queda parecida: Enjambre = muchos de 1 XP; Asedio = pocos de 3-6 XP.
-const WAVE_KINDS = {
-  assault: { name: 'ASALTO', hint: 'LA INTENSIDAD AUMENTA', dur: 32, rate: 1, max: 1 },
-  swarm: {
-    name: 'ENJAMBRE', hint: 'UN MAR DE DARDOS · NO DEJES DE MOVERTE', dur: 25, rate: 1.8, max: 1.3,
-    mix: { fast: 0.85, splitter: 0.15 }, swarmEvery: [5, 7],
-  },
-  siege: {
-    name: 'ASEDIO', hint: 'POCOS PERO DUROS · ELIGE TUS OBJETIVOS', dur: 38, rate: 0.55, max: 0.6,
-    mix: { tank: 0.35, shooter: 0.3, sniper: 0.15, splitter: 0.1, support: 0.06 },
-    fallback: ['tank', 'shooter'], noSwarms: true, xpMult: 1.5, // objetivos duros = más XP por enemigo
-  },
-};
 const BOSS_ENTRY_DELAY = 1.5; // s tras la pausa entre oleadas antes de que aparezca el jefe (arena ya purgada)
 const COMBO_WINDOW = 2.6;
 // Auto-apuntado: radio, amenaza inmediata, umbral de cambio (histéresis 30 %) y pesos por tipo
@@ -102,7 +85,9 @@ class Game {
     this.keys = new Set();
     this.mouse = { x: innerWidth / 2, y: innerHeight / 2 };
     this.aimMode = storage.get('neon.aim', 'auto');
-    this.best = storage.get('neon.best', { score: 0, wave: 0, time: 0 });
+    this.worldId = this.savedWorld();
+    this.world = worldById(this.worldId);
+    this.best = worldProgress.best(this.worldId);
     this.shipId = progress.selected();
     this.ult = 0; this.laser = null; this.laserSnd = null;
     this.state = 'menu';
@@ -123,6 +108,7 @@ class Game {
     this.ui.setHud(false);
     this.ui.setMenuBest(this.best);
     this.renderShips();
+    this.renderWorlds();
     this.ui.setMute(this.audio.muted);
     this.ui.setAim(this.aimMode);
 
@@ -188,7 +174,9 @@ class Game {
     on('btn-aim', () => this.toggleAim());
     on('btn-pause', () => this.togglePause());
     on('btn-reroll', () => this.rerollLevelUp());
-    // Botón escondido del menú (◆ abajo a la izquierda): desbloquea todas las naves para probarlas
+    // Botón de pruebas del menú (◆ abajo a la izquierda): desbloquea todas las naves.
+    // Solo existe en modo de pruebas (añade ?debug a la dirección); en una partida normal se quita.
+    if (!DEBUG) { document.getElementById('btn-secret').remove(); return; }
     on('btn-secret', () => {
       progress.unlockAll();
       this.renderShips();
@@ -218,6 +206,57 @@ class Game {
     const open = SHIPS.filter((s) => progress.isUnlocked(s.id));
     const i = open.findIndex((s) => s.id === this.shipId);
     this.selectShip(open[(i + dir + open.length) % open.length].id);
+  }
+
+  // ===================== Mundos =====================
+  savedWorld() {
+    const id = storage.get('neon.world', 1);
+    return worldProgress.isPlayable(id) ? id : 1;
+  }
+
+  renderWorlds() {
+    this.ui.renderWorldSelect(this.worldId, (id) => {
+      if (!id) { this.audio.hurt(); return; } // mundo bloqueado o en construcción
+      this.selectWorld(id);
+    });
+  }
+
+  selectWorld(id) {
+    if (!worldProgress.isPlayable(id) || id === this.worldId) return;
+    this.worldId = id;
+    this.world = worldById(id);
+    storage.set('neon.world', id);
+    this.best = worldProgress.best(id);
+    this.audio.ui();
+    if (this.state === 'menu') this.reset(true); // el fondo del menú usa los enemigos del mundo elegido
+    this.renderWorlds();
+    this.ui.setMenuBest(this.best);
+  }
+
+  // Último jefe del mundo derrotado: celebración y pantalla de victoria
+  winWorld() {
+    this.state = 'victory';
+    this.victoryT = VICTORY_DELAY;
+    this.slowT = Math.max(this.slowT, 1.4);
+    // la arena queda limpia: los enemigos que quedaban sueltan sus gemas y el imán las atrae
+    for (const e of this.enemies) {
+      if (e.dead || e.isBoss) continue;
+      e.dead = true;
+      if (!e.active) continue;
+      this.fx.explosion(e.x, e.y, e.color, Math.min(1, e.r / 26));
+      this.dropGems(e.x, e.y, e.xp);
+    }
+    this.enemies = this.enemies.filter((e) => !e.dead);
+    this.enemyBullets = [];
+    for (const gm of this.gems) gm.pull = true;
+    this.stopLaser();
+    const p = this.player;
+    this.fx.ring(p.x, p.y, { radius: 1400, color: '#ffe600', width: 8, life: 1.4 });
+    this.fx.ring(p.x, p.y, { radius: 900, color: this.world.color, width: 4, life: 1.1 });
+    this.addWarp(p.x, p.y, 1200, 120);
+    this.audio.setMusic(null);
+    this.audio.unlockFanfare();
+    this.ui.banner(`MUNDO ${this.world.id} COMPLETADO`, `${this.world.name} · ¡HAS VENCIDO A TODOS LOS JEFES!`, 'gold');
   }
 
   // Desbloqueo en plena partida: guarda el progreso y lo anuncia
@@ -289,7 +328,7 @@ class Game {
       for (const e of this.enemies.slice()) {
         if (!e.active) continue;
         if (distSeg2(e.x, e.y, x1, y1, x2, y2) < (e.r + LASER_WIDTH) ** 2) {
-          this.damageEnemy(e, dmg, { kx: ca, ky: sa, knock: 0.7, color: '#fff3b0' });
+          this.damageEnemy(e, e.isBoss ? dmg * LASER_BOSS_MULT : dmg, { kx: ca, ky: sa, knock: 0.7, color: '#fff3b0', ult: true });
           this.fx.spark(e.x, e.y, { count: 7, angle: L.angle + Math.PI, spread: 2.4, speed: 460, color: Math.random() < 0.5 ? '#ffffff' : p.color, life: 0.35 });
         }
       }
@@ -459,7 +498,7 @@ class Game {
     this.audio.select();
     this.audio.duck(false);
     this.audio.setMusic('normal');
-    this.ui.banner('OLEADA 1', shipById(this.shipId).name);
+    this.ui.banner('OLEADA 1', `MUNDO ${this.world.id} · ${this.world.name} · ${shipById(this.shipId).name}`);
   }
 
   toMenu() {
@@ -471,6 +510,7 @@ class Game {
     this.ui.showScreen('menu');
     this.ui.setMenuBest(this.best);
     this.renderShips();
+    this.renderWorlds();
   }
 
   reset(demo) {
@@ -507,6 +547,11 @@ class Game {
         this.step(dt * 0.35);
         this.dyingT -= dt;
         if (this.dyingT <= 0) this.showGameOver(false);
+        break;
+      case 'victory':
+        this.step(dt);
+        this.victoryT -= dt;
+        if (this.victoryT <= 0) this.showGameOver(true);
         break;
       case 'over': this.step(dt * 0.4); break;
       default: break; // levelup / paused: congelado
@@ -579,6 +624,8 @@ class Game {
   }
 
   get mult() { return Math.min(10, 1 + Math.floor(this.combo / 5) * 0.5); }
+  // El combo acelera la carga de la ult: x1 → ×1, x2 → ×1,25 ... x5 o más → ×2
+  get ultComboFactor() { return Math.min(2, 1 + (this.mult - 1) * 0.25); }
 
   addShake(a) { this.shakeAmt = Math.min(1.1, this.shakeAmt + a); }
   addWarp(x, y, r, s) {
@@ -1073,6 +1120,11 @@ class Game {
   damageEnemy(e, dmg, o = {}) {
     if (!e.active) return;
     if (e.shield) { dmg *= 0.3; o.color = '#7dffe0'; } // protegido por un Nexo de Escudo
+    if (e.vuln) dmg *= e.vuln; // ventana de castigo de un jefe (p. ej. Cartógrafo plegando el mapa)
+    // Dañar a un jefe carga la ult (salvo el propio rayo): ~1 ult por fase del encuentro
+    if (e.isBoss && !o.ult && this.bossGroup) {
+      this.addUlt((Math.min(dmg, Math.max(0, e.hp)) / this.bossGroup.maxHp) * 100 * ULT_PER_BOSS_PCT);
+    }
     e.hp -= dmg;
     e.hitFlash = 1;
     this.stats.dmg += dmg;
@@ -1122,7 +1174,7 @@ class Game {
     this.comboT = COMBO_WINDOW;
     this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo);
     this.score += Math.round(e.score * this.mult);
-    this.addUlt(e.isBoss ? ULT_PER_BOSS : ULT_PER_KILL);
+    if (!e.isBoss) this.addUlt(ULT_PER_KILL * this.ultComboFactor); // el jefe ya cargó mientras lo dañabas
     if (this.combo % 10 === 0 && !this.demo) {
       this.audio.combo(this.combo / 10);
       const p = this.player;
@@ -1147,7 +1199,7 @@ class Game {
 
   hurtPlayer(dmg) {
     const p = this.player;
-    if (p.inv > 0 || p.dashT > 0 || !p.alive || this.demo) return;
+    if (p.inv > 0 || p.dashT > 0 || !p.alive || this.demo || this.state === 'victory') return;
     dmg = Math.round(dmg);
     p.hp -= dmg;
     p.inv = 1.0;
@@ -1190,10 +1242,13 @@ class Game {
     const isRecord = this.score > this.best.score;
     if (isRecord) {
       this.best = { score: this.score, wave: this.wave, time: Math.floor(this.time) };
-      storage.set('neon.best', this.best);
+      worldProgress.setBest(this.worldId, this.best);
     }
+    // Primera victoria en este mundo: se guarda y desbloquea el siguiente
+    const firstClear = victory && worldProgress.complete(this.worldId);
+    const next = firstClear ? WORLDS.find((w) => w.id === this.worldId + 1) : null;
     this.ui.setHud(false);
-    this.ui.showGameOver(this, stats, isRecord, victory);
+    this.ui.showGameOver(this, stats, isRecord, victory, next);
   }
 
   // ===================== Enemigos =====================
@@ -1222,16 +1277,18 @@ class Game {
     const cx = clamp(p.x + Math.cos(a) * 650, 80, ARENA.w - 80);
     const cy = clamp(p.y + Math.sin(a) * 650, 80, ARENA.h - 80);
     const n = 5 + Math.min(6, this.wave);
-    for (let i = 0; i < n; i++) this.spawnEnemy('fast', cx + rand(-70, 70), cy + rand(-70, 70));
+    for (let i = 0; i < n; i++) this.spawnEnemy(this.world.swarmType, cx + rand(-70, 70), cy + rand(-70, 70));
   }
 
-  // Pico del Asedio: una fila de 3 Bastiones que avanza desde un lado (rodéala o atraviésala con el dash)
-  spawnWall() {
+  // Pico de una oleada con muralla (Mundo 1: Asedio, 3 Bastiones): una fila que avanza desde un lado
+  // (rodéala o atraviésala con el dash)
+  spawnWall(wall) {
     const p = this.player;
     const a = rand(TAU), perp = a + Math.PI / 2;
     const cx = p.x + Math.cos(a) * 620, cy = p.y + Math.sin(a) * 620;
-    for (let i = -1; i <= 1; i++) {
-      this.spawnEnemy('tank', clamp(cx + Math.cos(perp) * i * 80, 80, ARENA.w - 80), clamp(cy + Math.sin(perp) * i * 80, 80, ARENA.h - 80));
+    const half = (wall.count - 1) / 2;
+    for (let i = -half; i <= half; i++) {
+      this.spawnEnemy(wall.type, clamp(cx + Math.cos(perp) * i * 80, 80, ARENA.w - 80), clamp(cy + Math.sin(perp) * i * 80, 80, ARENA.h - 80));
     }
   }
 
@@ -1338,8 +1395,18 @@ class Game {
     if (!pair) return;
     const [a, b] = pair;
     if (a.spawnT > 0 || b.spawnT > 0) return;
+    // Apagado mientras se recolocan para la Tenaza o el Rayo giratorio (se dibuja como vista previa)
+    if (!a.beamLive || !b.beamLive) return;
     const p = this.player;
     if (p.alive && distSeg2(p.x, p.y, a.x, a.y, b.x, b.y) < (p.r * 0.6 + 9) ** 2) this.hurtPlayer(16);
+    // También daña a los enemigos normales (p. ej. llevar Detonadores al rayo)
+    for (const e of this.enemies) {
+      if (!e.active || e.isBoss || this.time - (e.beamHitT ?? -9) < TWIN_BEAM_TICK) continue;
+      if (distSeg2(e.x, e.y, a.x, a.y, b.x, b.y) < (e.r + 9) ** 2) {
+        e.beamHitT = this.time;
+        this.damageEnemy(e, TWIN_BEAM_ENEMY_DMG * this.hpMult, { color: '#bffcff' });
+      }
+    }
     if (Math.random() < 0.5) {
       const k = Math.random();
       this.fx.spark(lerp(a.x, b.x, k), lerp(a.y, b.y, k), { count: 1, color: Math.random() < 0.5 ? '#00f0ff' : '#ff2bd6', speed: 160, life: 0.3 });
@@ -1353,6 +1420,31 @@ class Game {
     const k = Math.min(1 - a.spawnT / a.spawnMax, 1 - b.spawnT / b.spawnMax);
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
     const nx = -dy / len, ny = dx / len;
+    // Rayo apagado (se recolocan): línea discontinua tenue que anticipa dónde estará
+    if (!a.beamLive || !b.beamLive) {
+      c.globalAlpha = 0.35 * k;
+      c.setLineDash([10, 12]);
+      c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      c.strokeStyle = '#bffcff'; c.lineWidth = 2; c.stroke();
+      c.setLineDash([]);
+      c.globalAlpha = 1;
+      return;
+    }
+    // Resonancia: el rayo parpadea en blanco antes de latir y marca el hueco por el que pasar
+    if (a.pulseTele > 0) {
+      const blink = 0.5 + 0.5 * Math.sin(this.time * 40);
+      c.globalAlpha = 0.4 + 0.5 * blink;
+      c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      glowStroke(c, '#ffffff', 7, 0.3);
+      const gx = a.x + dx * a.pulseGapK, gy = a.y + dy * a.pulseGapK, ux = dx / len, uy = dy / len, G = 120;
+      c.globalAlpha = 0.9;
+      for (const s of [-1, 1]) {
+        const ex = gx + ux * G * s, ey = gy + uy * G * s;
+        c.beginPath(); c.moveTo(ex + nx * 40, ey + ny * 40); c.lineTo(ex - nx * 40, ey - ny * 40);
+        glowStroke(c, '#7dff5a', 3);
+      }
+      c.globalAlpha = 1;
+    }
     const seg = Math.max(4, Math.floor(len / 28));
     for (let pass = 0; pass < 2; pass++) {
       c.beginPath();
@@ -1391,22 +1483,25 @@ class Game {
       ? Math.atan2(ARENA.h / 2 - p.y, ARENA.w / 2 - p.x) : rand(TAU);
     const x = clamp(p.x + Math.cos(toC) * 560, 120, ARENA.w - 120);
     const y = clamp(p.y + Math.sin(toC) * 560, 120, ARENA.h - 120);
-    const k = this.bossIndex();
+    const kind = this.bossKind(), lvl = 1; // sin MK-n: cada jefe aparece una vez por mundo
     let members, name;
-    if (k % 2 === 0) {
+    if (kind === 'twins') {
       // Gemelos Binarios: aparecen juntos al mismo lado, así el rayo no te atrapa al nacer
-      const lvl = k / 2, perp = toC + Math.PI / 2;
+      const perp = toC + Math.PI / 2;
       const a = new Twin(clamp(x + Math.cos(perp) * 230, 80, ARENA.w - 80), clamp(y + Math.sin(perp) * 230, 80, ARENA.h - 80), 'chaser', lvl);
       const b = new Twin(clamp(x - Math.cos(perp) * 230, 80, ARENA.w - 80), clamp(y - Math.sin(perp) * 230, 80, ARENA.h - 80), 'gunner', lvl);
       a.partner = b; b.partner = a;
       members = [a, b];
       name = lvl > 1 ? `GEMELOS BINARIOS MK-${lvl}` : 'GEMELOS BINARIOS';
     } else {
-      const b = new Boss(x, y, (k + 1) / 2);
+      const b = kind === 'carto' ? new Cartographer(x, y, lvl) : new Boss(x, y, lvl);
       members = [b];
       name = b.name;
     }
-    this.bossGroup = { name, members, twins: members.length === 2, firstDeathT: null };
+    // Vida de los jefes según el mundo (world.bossHp; en los Gemelos es la de cada uno)
+    const hp = this.world.bossHp && this.world.bossHp[kind];
+    if (hp) for (const m of members) m.maxHp = m.hp = hp;
+    this.bossGroup = { name, kind, members, twins: members.length === 2, firstDeathT: null, maxHp: members.reduce((s, m) => s + m.maxHp, 0) };
     for (const m of members) {
       this.enemies.push(m);
       this.addWarp(m.x, m.y, 600, -80);
@@ -1418,9 +1513,8 @@ class Game {
     if (!this.demo) this.audio.setMusic('boss');
   }
 
-  // 1 = primer jefe (oleada 3), 2 = segundo (oleada 7), 3 = tercero (oleada 11)...
-  // Impar = Hipernúcleo, par = Gemelos (hasta que exista un tercer jefe en la rotación)
-  bossIndex(wave = this.wave) { return wave < 7 ? 1 : Math.floor((wave - 3) / 4) + 1; }
+  // Jefe de cada oleada según el mundo (Mundo 1: 3 Hipernúcleo · 7 Gemelos · 11 Cartógrafo)
+  bossKind(wave = this.wave) { return this.world.bosses[wave] || 'core'; }
 
   startBossDeath(b) {
     if (b.dying > 0) return;
@@ -1469,7 +1563,7 @@ class Game {
     if (standing.length) {
       // Gemelos: el superviviente entra en modo furia
       for (const m of standing) if (m.enrage) m.enrage(this);
-      if (!this.demo) this.ui.banner('¡MODO FURIA!', 'EL GEMELO SUPERVIVIENTE DUPLICA VELOCIDAD Y CADENCIA', 'warn');
+      if (!this.demo) this.ui.banner('¡MODO FURIA!', 'EL SUPERVIVIENTE ACELERA Y HEREDA UN ATAQUE DE SU GEMELO', 'warn');
       this.audio.fury();
       this.addShake(0.4);
       return;
@@ -1493,77 +1587,97 @@ class Game {
       this.ui.banner('JEFE DERROTADO', `+${total.toLocaleString('es-ES')} PUNTOS · ¡SIGUE SOBREVIVIENDO!`, 'gold');
     }
     this.bossGroup = null;
+    const kind = g ? g.kind : 'core';
+    // Último jefe del mundo: victoria (sin oleada siguiente ni reroll)
+    if (!this.demo && this.wave >= this.world.lastWave) { this.unlockBossShip(kind); this.winWorld(); return; }
     this.player.rerolls++; // recompensa: +1 reroll por jefe derrotado
     if (!this.demo) {
       this.audio.setMusic('normal');
       this.fx.text(this.player.x, this.player.y - 60, '+1 REROLL', { color: '#ffe600', size: 16, crit: true, life: 1.6, vy: -30 });
     }
-    // Desbloqueos: primer jefe -> TITÁN · Gemelos Binarios -> TECNOMANTE
-    this.unlockShip(g && g.twins ? 'techno' : 'titan');
+    this.unlockBossShip(kind);
     this.startWave(this.wave + 1, 4.5);
   }
 
+  // Desbloqueos: Hipernúcleo -> TITÁN · Gemelos Binarios -> TECNOMANTE (el Cartógrafo desbloquea el Mundo 2)
+  unlockBossShip(kind) {
+    if (kind === 'twins') this.unlockShip('techno');
+    else if (kind === 'core') this.unlockShip('titan');
+  }
+
   // ===================== Oleadas =====================
-  // Oleada 1: los 4 enemigos de siempre. Cada oleada nueva desbloquea uno más.
+  // Todo sale de la configuración del mundo (worlds.js): mezcla base, un enemigo nuevo por oleada,
+  // jefes con su escolta, tipos de oleada y curva de ritmo / tope.
+  isBossWave(n) { return n in this.world.bosses; }
+
   waveDef(n) {
-    const mix = { ...BASE_MIX };
-    if (n === 1) mix.tank = 0.06;
+    const W = this.world;
+    const mix = { ...W.baseMix, ...(n === 1 ? W.firstWaveMix : null) };
     let intro = null;
-    for (const [w, type, weight] of NEW_TYPES) {
+    for (const [w, type, weight] of W.newTypes) {
       if (n < w) continue;
-      mix[type] = weight * (n === w ? 1.6 : 1); // el recién llegado aparece más a menudo
+      mix[type] = weight * (n === w ? W.introBoost : 1); // el recién llegado aparece más a menudo
       if (n === w) intro = type;
     }
-    if (isBossWave(n)) {
-      const escort = BOSS_ESCORT[this.bossIndex(n) % 2 === 0 ? 'twins' : 'core'];
-      return { boss: true, mix: { ...escort }, max: 24, intro: null }; // ritmo de escolta: ESCORT_RATE
+    if (this.isBossWave(n)) {
+      const escort = W.bossEscort[this.bossKind(n)];
+      return { boss: true, mix: { ...escort }, max: W.bossEscortMax, intro: null }; // ritmo: world.escortRate
     }
-    // Oleadas cortas con forma de pico + respiro (ver updateWaves). Los ritmos de la 2+ van ×1,2
-    // (WAVE_RATE_COMP) para generar ~el mismo número de enemigos (y de XP) que con 45 s.
-    if (n === 1) return { kind: 'assault', dur: 35, rate0: 1.0, rate1: 2.2, mix, max: 55, intro };
+    // Oleadas cortas con forma de pico + respiro (ver updateWaves). Los ritmos van ×WAVE_RATE_COMP
+    // para generar ~el mismo número de enemigos (y de XP) que con oleadas de 45 s.
     const c = WAVE_RATE_COMP;
-    if (n === 2) return { kind: 'assault', dur: 33, rate0: 1.6 * c, rate1: 3.0 * c, mix, max: 75, intro };
-    const k = n - 3;
-    // Desde la oleada 7, algo más de densidad (sin pasar de 150 vivos por rendimiento)
-    const late = Math.max(0, n - 6);
-    // Tipo de oleada: cambia la mezcla, la duración, el ritmo y el pico (WAVE_KINDS)
-    const kind = this.waveKind(n), K = WAVE_KINDS[kind];
+    const F = W.fixedWaves[n];
+    if (F) {
+      const fc = F.comp === false ? 1 : c;
+      return { kind: 'assault', dur: F.dur, rate0: F.rate0 * fc, rate1: F.rate1 * fc, mix, max: F.max, intro };
+    }
+    const S = W.scaling;
+    const k = n - S.from;
+    const late = Math.max(0, n - S.lateFrom); // al final del mundo, algo más de densidad
+    // Tipo de oleada: cambia la mezcla, la duración, el ritmo y el pico (world.waveKinds)
+    const kind = this.waveKind(n), K = W.waveKinds[kind];
     let kmix = mix;
-    if (kind !== 'assault') {
+    if (K.mix) {
       kmix = {};
       for (const [type, w] of Object.entries(K.mix)) if (type in mix) kmix[type] = w;
-      if (intro) kmix[intro] = mix[intro]; // el recién llegado siempre aparece (con su peso ×1,6)
+      if (intro) kmix[intro] = mix[intro]; // el recién llegado siempre aparece (con su peso de estreno)
     }
     return {
       kind, dur: K.dur, mix: kmix, intro, fallback: K.fallback, xpMult: K.xpMult,
-      rate0: (1.8 + k * 0.25) * c * K.rate, rate1: (3.2 + k * 0.35 + late * 0.1) * c * K.rate,
-      max: Math.min(150, Math.round((85 + k * 8 + late * 4) * K.max)),
+      rate0: (S.rate0[0] + k * S.rate0[1]) * c * K.rate,
+      rate1: (S.rate1[0] + k * S.rate1[1] + late * S.rate1[2]) * c * K.rate,
+      max: Math.min(S.maxCap, Math.round((S.max[0] + k * S.max[1] + late * S.max[2]) * K.max)),
     };
   }
 
-  // Cada acto (3 oleadas normales entre jefes, desde la 4) baraja una bolsa con los tres tipos:
+  // Cada acto (las oleadas normales entre dos jefes) baraja una bolsa con todos los tipos de oleada:
   // nunca se repite tipo dentro de un acto y el orden cambia en cada partida.
-  // Oleadas 1-2: siempre Asalto (aprendizaje).
+  // Antes de world.kindsFrom: siempre Asalto (aprendizaje).
   waveKind(n) {
-    if (n < 4 || isBossWave(n)) return 'assault';
-    const base = 4 + 4 * Math.floor((n - 4) / 4);
+    const W = this.world;
+    if (n < W.kindsFrom || this.isBossWave(n)) return 'assault';
+    // inicio del acto: la oleada siguiente al último jefe anterior (o kindsFrom)
+    let base = W.kindsFrom;
+    for (const b of Object.keys(W.bosses).map(Number)) if (b < n && b + 1 > base) base = b + 1;
     this.wavePlan ||= {};
     if (!this.wavePlan[base]) {
-      const bag = Object.keys(WAVE_KINDS);
+      const bag = Object.keys(W.waveKinds);
       for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
       this.wavePlan[base] = bag;
     }
-    return this.wavePlan[base][n - base];
+    const bag = this.wavePlan[base];
+    return bag[(n - base) % bag.length];
   }
 
-  // Límite de enemigos especiales vivos a la vez
+  // Límite de enemigos especiales vivos a la vez: [base, +1 cada N oleadas] según el mundo
   typeCap(type) {
-    if (type === 'support') return 2;
-    if (type === 'vortex') return 1 + Math.floor(this.wave / 9);
-    if (type === 'sniper') return 3 + Math.floor(this.wave / 6);
-    if (type === 'splitter') return 3 + Math.floor(this.wave / 4);
-    return Infinity;
+    const cap = this.world.typeCaps[type];
+    if (!cap) return Infinity;
+    return cap[0] + (cap[1] ? Math.floor(this.wave / cap[1]) : 0);
   }
+
+  // Multiplicador de vida de los enemigos normales en la oleada n
+  hpMultFor(n) { return Math.pow(this.world.hpGrowth, n - 1); }
 
   pickSpawnType(mix, fallback = 'fast') {
     const type = weightedPick(mix);
@@ -1607,12 +1721,12 @@ class Game {
   // Pico de la oleada: aviso + enjambre garantizado; después llega el respiro (WAVE_LULL)
   startSurge() {
     this.surged = true;
-    const siege = this.wd.kind === 'siege';
-    if (siege) this.spawnWall(); else this.spawnSwarm();
+    const wall = this.world.waveKinds[this.wd.kind].wall;
+    if (wall) this.spawnWall(wall); else this.spawnSwarm();
     this.swarmT = Math.max(this.swarmT, 6);
     if (this.demo) return;
     const p = this.player;
-    this.fx.text(p.x, p.y - 70, siege ? '¡MURALLA DE BASTIONES!' : '¡OLEADA MÁXIMA!', { color: '#ff2b5e', size: 18, crit: true, life: 1.4, vy: -30 });
+    this.fx.text(p.x, p.y - 70, wall ? wall.text : '¡OLEADA MÁXIMA!', { color: '#ff2b5e', size: 18, crit: true, life: 1.4, vy: -30 });
     this.fx.ring(p.x, p.y, { r0: 700, radius: 120, color: '#ff2b5e', width: 3, life: 0.6 });
     this.audio.telegraph();
     this.addShake(0.2);
@@ -1641,12 +1755,11 @@ class Game {
     this.surged = false;
     // Vida de los enemigos: escalado exponencial suave (antes lineal +22 %/oleada).
     // Oleadas 1-4 casi idénticas; a partir de la 7 acompaña al poder multiplicativo del jugador.
-    this.hpMult = hpMultFor(n);
+    this.hpMult = this.hpMultFor(n);
     this.bossSpawnT = this.wd.boss ? BOSS_ENTRY_DELAY : 0;
     this.bossLullT = 0;
     this.introType = this.wd.intro;
     if (this.demo || this.state !== 'playing') return;
-    if (n >= 5) this.unlockShip('titan'); // superó la oleada 4
     this.fx.ring(this.player.x, this.player.y, { radius: 300, color: '#00f0ff', width: 3, life: 0.8 });
     const delay = breakT ? 2600 : 0;
     const info = this.wd.intro && NEW_INFO[this.wd.intro];
@@ -1654,15 +1767,15 @@ class Game {
     const later = (ms, fn) => setTimeout(() => { if (this.runId === runId && (this.state === 'playing' || this.state === 'levelup')) fn(); }, ms);
     if (this.wd.boss) {
       this.purgeForBoss();
-      const twins = this.bossIndex(n) % 2 === 0;
+      const kind = this.bossKind(n);
       later(delay, () => {
-        this.ui.banner('⚠ ALERTA ⚠', twins ? 'SE APROXIMAN LOS GEMELOS BINARIOS' : 'SE APROXIMA UN JEFE: HIPERNÚCLEO Ω', 'warn');
+        this.ui.banner('⚠ ALERTA ⚠', kind === 'twins' ? 'SE APROXIMAN LOS GEMELOS BINARIOS' : `SE APROXIMA UN JEFE: ${BOSS_TITLE[kind]}`, 'warn');
         this.audio.bossWarn();
       });
       if (info) later(delay + 3000, () => this.ui.banner(`NUEVA AMENAZA: ${info[0]}`, info[1], 'warn'));
     } else if (n > 1) {
-      const K = WAVE_KINDS[this.wd.kind];
-      const title = n >= 4 ? `OLEADA ${n} · ${K.name}` : `OLEADA ${n}`;
+      const K = this.world.waveKinds[this.wd.kind];
+      const title = n >= this.world.kindsFrom ? `OLEADA ${n} · ${K.name}` : `OLEADA ${n}`;
       later(delay, () => {
         if (info) this.ui.banner(title, `NUEVA AMENAZA: ${info[0]} · ${info[1]}`, 'warn');
         else this.ui.banner(title, K.hint, this.wd.kind === 'assault' ? undefined : 'warn');
@@ -1700,7 +1813,10 @@ class Game {
     // Oleada de jefe: sin escolta hasta que el jefe aparece y crece con sus fases.
     // Oleada normal: subida → pico → respiro.
     let rate, lull = false;
-    if (wd.boss) rate = this.bossGroup ? ESCORT_RATE[bossPhase] : 0;
+    if (wd.boss) {
+      const er = this.world.escortRate;
+      rate = this.bossGroup ? (er[this.bossGroup.kind] || er.default)[bossPhase] : 0;
+    }
     else {
       const surgeT = wd.dur * WAVE_SURGE_AT, lullT = wd.dur - WAVE_LULL;
       if (this.waveT >= lullT) { rate = 0; lull = true; }
@@ -1710,14 +1826,16 @@ class Game {
       } else rate = lerp(wd.rate0, wd.rate1, this.waveT / surgeT);
     }
     this.spawnAcc += rate * dt;
+    // escolta por fase del jefe (world.bossEscortPhases), si la hay
+    const phaseMix = wd.boss && this.bossGroup && this.world.bossEscortPhases?.[this.bossGroup.kind]?.[bossPhase];
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       if (this.enemies.length < wd.max) {
         const [x, y] = this.spawnPos();
-        this.spawnEnemy(this.pickSpawnType(wd.mix, wd.fallback), x, y);
+        this.spawnEnemy(this.pickSpawnType(phaseMix || wd.mix, wd.fallback), x, y);
       }
     }
-    const K = !wd.boss && WAVE_KINDS[wd.kind];
+    const K = !wd.boss && this.world.waveKinds[wd.kind];
     if (!lull) this.swarmT -= dt;
     if (this.swarmT <= 0) {
       const every = (K && K.swarmEvery) || [9, 14];
@@ -1771,7 +1889,6 @@ class Game {
       p.xpNext = xpFor(p.level);
       this.pendingLevels++;
     }
-    if (p.level >= 15) this.unlockShip('techno');
     if (this.pendingLevels > 0 && (this.state === 'playing' || this.demo)) this.openLevelUp();
   }
 
@@ -1843,6 +1960,7 @@ class Game {
     this.drawGrid(c);
     c.globalCompositeOperation = 'lighter';
     this.drawArena(c, t);
+    for (const e of this.enemies) if (e.drawGround) e.drawGround(c, t); // suelo de los jefes (tinta del Cartógrafo)
     this.drawGems(c, t);
     this.drawTrail(c, t);
     this.drawTwinBeam(c);

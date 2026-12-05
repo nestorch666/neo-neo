@@ -106,6 +106,7 @@
       <div class="pre-title">// SIMULACIÓN DE COMBATE v2.077</div>
       <h1 class="title"><span class="t1" data-text="NEON">NEON</span><span class="t2" data-text="OVERDRIVE">OVERDRIVE</span></h1>
       <div class="subtitle">SHOOTER ARCADE DE SUPERVIVENCIA</div>
+      <div class="world-select" id="world-select"></div>
       <div class="ship-select" id="ship-select"></div>
       <button class="btn primary" id="btn-play">INICIAR <span class="key kb-only">ENTER</span></button>
       <div class="menu-best" id="menu-best"></div>
@@ -123,8 +124,9 @@
         <div><span class="key">AUTO</span> El apuntado y el disparo son automáticos</div>
         <div><span class="key">ULT</span> Rayo definitivo cuando la sobrecarga llega al 100 %</div>
       </div>
-      <div class="hint">El disparo es automático. Recoge gemas, encadena combos y sobrevive hasta el jefe de la oleada 3.</div>
+      <div class="hint">El disparo es automático. Recoge gemas, encadena combos y vence a los 3 jefes del mundo: el último te espera en la oleada 11.</div>
     </div>
+    <!-- Solo en modo de pruebas (?debug): main.js lo quita en una partida normal -->
     <button class="secret-btn" id="btn-secret" aria-label="Desbloquear todas las naves" title="">◆</button>
   </div>
 
@@ -152,6 +154,7 @@
     <div class="panel wide">
       <h2 class="glow-title danger" id="over-title">SISTEMA DESTRUIDO</h2>
       <div class="over-record hidden" id="over-record">★ ¡NUEVO RÉCORD! ★</div>
+      <div class="over-unlock hidden" id="over-unlock"></div>
       <div class="over-score"><span class="lbl">PUNTUACIÓN</span><b id="over-score">0</b></div>
       <div class="stats" id="over-stats"></div>
       <div class="over-upg" id="over-upg"></div>
