@@ -91,6 +91,22 @@ export const UPGRADES = [
   },
 ];
 
+// ---- Cartas exclusivas del Mundo 2 (worlds: [2]): solo salen en LA RED
+UPGRADES.push(
+  {
+    id: 'cutter', name: 'Filo Cortante', tag: 'MOVILIDAD', color: '#e8f0ff', max: 3, weight: 0.9, worlds: [2],
+    icon: svg('<path d="M6 40L42 8"/><path d="M14 14l8 8M30 30l8 8M10 28l6 3M32 14l3 6"/>'),
+    desc: (lv) => `Cada hilo que cortas con el dash lanza una <b>descarga</b> que daña a los enemigos cercanos (<b>${22 * lv}</b> de daño).`,
+    apply: (p, lv) => { p.cutter = lv; },
+  },
+  {
+    id: 'loot', name: 'Rastro de Botín', tag: 'UTILIDAD', color: '#ffe45c', max: 3, weight: 0.8, worlds: [2],
+    icon: svg('<path d="M24 5l5 11 12 2-9 8 3 12-11-6-11 6 3-12-9-8 12-2z"/><path d="M8 42h32" stroke-dasharray="4 4"/>'),
+    desc: (lv) => `Los Ladrones reciben <b>+${25 * lv}%</b> de daño y al morir sueltan <b>+${50 * lv}%</b> del botín robado.`,
+    apply: (p, lv) => { p.lootLv = lv; },
+  },
+);
+
 export const FALLBACKS = [
   {
     id: 'repair', name: 'Reparación de Emergencia', tag: 'EXTRA', color: '#39ff14', max: Infinity, fallback: true,
@@ -108,9 +124,10 @@ export const FALLBACKS = [
 
 export const ALL_UPGRADES = [...UPGRADES, ...FALLBACKS];
 
-export function rollChoices(p, n = 3) {
+// worldId: las cartas con `worlds: [ids]` solo salen en esos mundos (sin `worlds` = todos)
+export function rollChoices(p, n = 3, worldId = 1) {
   const pool = UPGRADES
-    .filter((u) => (p.upg[u.id] || 0) < u.max)
+    .filter((u) => (p.upg[u.id] || 0) < u.max && (!u.worlds || u.worlds.includes(worldId)))
     .map((u) => ({ u, w: (u.weight || 1) * (p.upg[u.id] ? 1.15 : 1) }));
   const out = [];
   while (out.length < n && pool.length) {

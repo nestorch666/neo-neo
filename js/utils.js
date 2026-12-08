@@ -14,6 +14,15 @@ export function distSeg2(px, py, x1, y1, x2, y2) {
   const ex = x1 + dx * t - px, ey = y1 + dy * t - py;
   return ex * ex + ey * ey;
 }
+// ¿Se cruzan los segmentos AB y CD? (corte de hilos con el dash)
+export function segsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const d1x = bx - ax, d1y = by - ay, d2x = dx - cx, d2y = dy - cy;
+  const den = d1x * d2y - d1y * d2x;
+  if (Math.abs(den) < 1e-9) return false;
+  const t = ((cx - ax) * d2y - (cy - ay) * d2x) / den;
+  const u = ((cx - ax) * d1y - (cy - ay) * d1x) / den;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+}
 export const angleDiff = (a, b) => {
   let d = (b - a) % TAU;
   if (d > Math.PI) d -= TAU;
@@ -69,6 +78,7 @@ export const SHIP_SHAPES = {
   vanguard: [[20, 0], [-12, -12], [-6, 0], [-12, 12]],
   titan: [[19, 0], [6, -13], [-13, -15], [-8, 0], [-13, 15], [6, 13]],
   techno: [[22, 0], [-2, -7], [-13, -16], [-7, 0], [-13, 16], [-2, 7]],
+  link: [[20, 0], [-2, -8], [-8, -17], [-13, -13], [-7, 0], [-13, 13], [-8, 17], [-2, 8]],
 };
 export function shipPath(ctx, x, y, angle, s = 1, shape = 'vanguard') {
   const SHIP = SHIP_SHAPES[shape] || SHIP_SHAPES.vanguard;

@@ -1,16 +1,21 @@
 // NEON OVERDRIVE — motor principal
 import { Synth } from './audio.js';
 import { FX } from './particles.js';
-import { Enemy, Boss, Twin, Cartographer, KAMI_R, SUPPORT_R, VORTEX_R, NEW_INFO } from './enemies.js';
+import { Enemy, Boss, Twin, Cartographer, KAMI_R, SUPPORT_R, VORTEX_R, NEW_INFO, HILO_COLOR, WEAVE_MULT } from './enemies.js';
 import { rollChoices, applyUpgrade } from './upgrades.js';
+import { buildHive } from './hive.js';
+import { buildSiphon } from './siphon.js';
+import { buildChoreographer } from './choreographer.js';
 import { UI } from './ui.js';
 import { applyShip, shipById, progress, SHIPS } from './ships.js';
-import { WORLDS, worldById, worldProgress } from './worlds.js';
-import { TAU, rand, clamp, lerp, dist2, distSeg2, angleDiff, weightedPick, storage, polyPath, glowStroke, shipPath } from './utils.js';
+import { WORLDS, worldById, worldProgress, worldTheme } from './worlds.js';
+import { TAU, rand, clamp, lerp, dist2, distSeg2, segsIntersect, angleDiff, weightedPick, storage, polyPath, glowStroke, shipPath } from './utils.js';
 
 const ARENA = { w: 2400, h: 1600 };
 // Modo de pruebas: abre el juego con ?debug en la dirección (p. ej. http://127.0.0.1:8080/?debug)
 const DEBUG = new URLSearchParams(location.search).has('debug');
+// Botón secreto ◆ del menú (desbloquea naves y Mundo 2 para probar). Ponlo en false para quitarlo de una versión final.
+const SECRET_BUTTON = true;
 // Experiencia necesaria para pasar del nivel L al L+1 (curva cuadrática empinada)
 // Nv2: 19 · Nv5: 190 acumulada · Nv10: ~1.200 · Nv15: ~3.600 (antes Nv10 costaba ~450)
 const xpFor = (L) => Math.round(10 + 6 * L + 3 * L * L);
@@ -28,8 +33,32 @@ const LASER_TIME = 1.2, LASER_DPS = 320, LASER_WIDTH = 34, LASER_BOSS_MULT = 0.4
 // Qué jefe sale en cada oleada lo decide el mundo (world.bosses). Sin rotación ni MK-n:
 // el último jefe del mundo cierra la partida con una victoria.
 const VICTORY_DELAY = 4; // s de celebración antes de la pantalla de victoria
-// Nombres de los jefes (catálogo compartido entre mundos)
-const BOSS_TITLE = { core: 'HIPERNÚCLEO Ω', twins: 'LOS GEMELOS BINARIOS', carto: 'EL CARTÓGRAFO' };
+// Cómo se construye cada jefe (catálogo compartido entre mundos; qué jefe sale y cuándo lo decide world.bosses).
+// Recibe la posición de aparición, el nivel y el ángulo hacia el centro; devuelve sus cuerpos y su nombre.
+// Un jefe nuevo se registra aquí y en world.bossInfo (alerta y nave que desbloquea).
+// Opcional: `extra` = otros cuerpos que nacen con el jefe (módulos), `extraHp` = vida suya sumada al encuentro (carga de la ult).
+const BOSS_BUILDERS = {
+  colmena: (x, y, lvl) => buildHive(x, y, lvl),
+  sifon: (x, y, lvl) => buildSiphon(x, y, lvl),
+  coreografo: (x, y, lvl) => buildChoreographer(x, y, lvl),
+  core: (x, y, lvl) => { const b = new Boss(x, y, lvl); return { members: [b], name: b.name }; },
+  carto: (x, y, lvl) => { const b = new Cartographer(x, y, lvl); return { members: [b], name: b.name }; },
+  // Gemelos Binarios: aparecen juntos al mismo lado, así el rayo no te atrapa al nacer
+  twins: (x, y, lvl, toC) => {
+    const perp = toC + Math.PI / 2;
+    const a = new Twin(clamp(x + Math.cos(perp) * 230, 80, ARENA.w - 80), clamp(y + Math.sin(perp) * 230, 80, ARENA.h - 80), 'chaser', lvl);
+    const b = new Twin(clamp(x - Math.cos(perp) * 230, 80, ARENA.w - 80), clamp(y - Math.sin(perp) * 230, 80, ARENA.h - 80), 'gunner', lvl);
+    a.partner = b; b.partner = a;
+    return { members: [a, b], name: lvl > 1 ? `GEMELOS BINARIOS MK-${lvl}` : 'GEMELOS BINARIOS' };
+  },
+};
+// Números de daño: los golpes seguidos a un mismo enemigo se suman en un solo número cada NUM_MERGE s
+// (el primero sale al instante). Críticos y el golpe que mata salen siempre al momento.
+const NUM_MERGE = 0.12;
+// Hilos (Mundo 2): daño al cruzarlos, longitud máxima antes de tensarse y tiempo que queda desprogramado quien pierde el hilo
+const LINK_DMG = 8, LINK_MAX = 340, LINK_STUN = 1.5;
+// Nave ENLACE: la hoja (hilo entre dos nodos) mide 2×BLADE_R, gira BLADE_SPIN rad/s y daña cada BLADE_TICK s por enemigo
+const BLADE_R = 125, BLADE_SPIN = 2.1, BLADE_DMG = 13, BLADE_TICK = 0.22;
 const BOSS_LULL = 2; // s sin generar enemigos tras un cambio de fase del jefe
 // Rayo de los Gemelos contra enemigos normales: daño × hpMult cada TWIN_BEAM_TICK s
 const TWIN_BEAM_ENEMY_DMG = 20, TWIN_BEAM_TICK = 0.4;
@@ -43,7 +72,7 @@ const BOSS_ENTRY_DELAY = 1.5; // s tras la pausa entre oleadas antes de que apar
 const COMBO_WINDOW = 2.6;
 // Auto-apuntado: radio, amenaza inmediata, umbral de cambio (histéresis 30 %) y pesos por tipo
 const AIM_RANGE = 700, AIM_THREAT = 160, AIM_SWITCH = 0.7;
-const AIM_W = { support: 3, sniperAim: 3, sniper: 1.8, boss: 1.5 };
+const AIM_W = { support: 3, sniperAim: 3, sniper: 1.8, boss: 1.5, module: 1.4 };
 // Rerolls de la pantalla de nivel: 2 al empezar, +1 por jefe derrotado
 const REROLLS_START = 2;
 // Estela de plasma del dash (Propulsores Iónicos)
@@ -64,7 +93,7 @@ function createPlayer(shipId) {
     level: 1, xp: 0, xpNext: xpFor(1), magnet: 130, slow: 0,
     orbitals: 0, orbSpeed: 3, orbAngle: 0, chain: 0, droneCount: 0, drones: [],
     bounce: 0, explosive: 0, missiles: 0, missileCd: 1.5, nova: 0, novaCd: 1,
-    upg: {}, dashHit: new Set(),
+    upg: {}, dashHit: new Set(), blade: false, bladeA: 0, cutter: 0, lootLv: 0,
     // mejora 4: daño por bala del abanico, XP extra (Imán), regeneración (Nano), estela del dash (Propulsores)
     spreadDmg: 1, xpMult: 1, regen: 0, trailLv: 0, trail: [], trailT: 0,
     rerolls: REROLLS_START,
@@ -87,6 +116,7 @@ class Game {
     this.aimMode = storage.get('neon.aim', 'auto');
     this.worldId = this.savedWorld();
     this.world = worldById(this.worldId);
+    this.theme = worldTheme(this.world);
     this.best = worldProgress.best(this.worldId);
     this.shipId = progress.selected();
     this.ult = 0; this.laser = null; this.laserSnd = null;
@@ -94,7 +124,7 @@ class Game {
     this.shakeAmt = 0; this.shakeX = 0; this.shakeY = 0; this.shakeR = 0;
     this.stars = Array.from({ length: 170 }, () => ({
       x: Math.random(), y: Math.random(), z: rand(0.1, 0.5), s: rand(0.6, 1.9),
-      c: Math.random() < 0.5 ? '#7a5cff' : '#00c8ff',
+      k: Math.random() < 0.5 ? 0 : 1, // índice en theme.stars
     }));
 
     this.resize();
@@ -174,13 +204,15 @@ class Game {
     on('btn-aim', () => this.toggleAim());
     on('btn-pause', () => this.togglePause());
     on('btn-reroll', () => this.rerollLevelUp());
-    // Botón de pruebas del menú (◆ abajo a la izquierda): desbloquea todas las naves.
-    // Solo existe en modo de pruebas (añade ?debug a la dirección); en una partida normal se quita.
-    if (!DEBUG) { document.getElementById('btn-secret').remove(); return; }
+    // Botón de pruebas del menú (◆ casi invisible, abajo a la izquierda): desbloquea todas las naves y el Mundo 2.
+    // Para quitarlo en una versión final: pon SECRET_BUTTON = false (arriba del archivo); sin ?debug desaparece del menú.
+    if (!SECRET_BUTTON && !DEBUG) { document.getElementById('btn-secret').remove(); return; }
     on('btn-secret', () => {
       progress.unlockAll();
+      worldProgress.complete(1); // el Mundo 1 cuenta como completado → se desbloquea el Mundo 2
       this.renderShips();
-      this.ui.unlockToast(shipById('techno'), 'TODAS LAS NAVES DESBLOQUEADAS', SHIPS.map((s) => s.name).join(' · '));
+      this.renderWorlds();
+      this.ui.unlockToast(shipById('techno'), 'TODO DESBLOQUEADO', 'NAVES + MUNDO 2');
       this.audio.unlockFanfare();
     });
   }
@@ -225,6 +257,7 @@ class Game {
     if (!worldProgress.isPlayable(id) || id === this.worldId) return;
     this.worldId = id;
     this.world = worldById(id);
+    this.theme = worldTheme(this.world);
     storage.set('neon.world', id);
     this.best = worldProgress.best(id);
     this.audio.ui();
@@ -497,7 +530,7 @@ class Game {
     this.audio.unlock();
     this.audio.select();
     this.audio.duck(false);
-    this.audio.setMusic('normal');
+    this.music('normal');
     this.ui.banner('OLEADA 1', `MUNDO ${this.world.id} · ${this.world.name} · ${shipById(this.shipId).name}`);
   }
 
@@ -521,6 +554,8 @@ class Game {
     this.player = createPlayer(this.shipId);
     this.enemies = []; this.bullets = []; this.enemyBullets = []; this.gems = []; this.warps = []; this.missiles = [];
     this.bossGroup = null; this.vortices = []; this.introType = null;
+    this.links = []; // hilos entre enemigos (Mundo 2): { a, b }
+    this.rearms = []; // vallas de pilones por volver a tender
     this.wavePlan = {}; // orden de los tipos de oleada de cada acto (se baraja por partida)
     this.runId = (this.runId || 0) + 1; // invalida banners programados de partidas anteriores
     this.fx.clear();
@@ -529,7 +564,7 @@ class Game {
     this.time = 0; this.spawnAcc = 0; this.swarmT = 9;
     this.combo = 0; this.comboT = 0; this.score = 0;
     this.pendingLevels = 0; this.pickStep = 0; this.pickT = 0;
-    this.stats = { kills: 0, dmg: 0, maxCombo: 0 };
+    this.stats = { kills: 0, dmg: 0, maxCombo: 0, cuts: 0 };
     this.startWave(1);
   }
 
@@ -590,10 +625,16 @@ class Game {
     this.vortices = this.enemies.filter((e) => e.type === 'vortex' && e.active);
     this.updatePlayer(dt);
     this.updateWeapons(dt);
+    this.updateBlade(dt);
     this.updateLaser(dt);
     this.updateBullets(dt);
     this.updateMissiles(dt);
     this.updateEnemies(dt);
+    for (const e of this.enemies) if (e.expire !== undefined && (e.expire -= dt) <= 0 && !e.dead) { // marionetas temporales
+      e.dead = true; this.fx.explosion(e.x, e.y, e.color, 0.5);
+    }
+    this.updateLinks(dt);
+    this.updateDamageNumbers(dt);
     this.updateTwinBeam();
     this.updateEnemyBullets(dt);
     this.updateGems(dt);
@@ -653,6 +694,7 @@ class Game {
     if (e.type === 'support') return AIM_W.support;
     if (e.type === 'sniper') return e.state === 'aim' ? AIM_W.sniperAim : AIM_W.sniper;
     if (e.isBoss) return AIM_W.boss;
+    if (e.isModule) return AIM_W.module; // módulos de la Colmena: casi como el núcleo, decide la cercanía
     return 1;
   }
 
@@ -742,6 +784,7 @@ class Game {
     const il = Math.hypot(ix, iy);
     if (il > 1) { ix /= il; iy /= il; }
 
+    p.dashPX = p.x; p.dashPY = p.y; p.dashMoved = false; // tramo recorrido por el dash en este frame (corte de hilos)
     p.inv = Math.max(0, p.inv - dt);
     p.dashCd = Math.max(0, p.dashCd - dt);
     if (p.regen > 0 && p.hp < p.maxHp) p.hp = Math.min(p.maxHp, p.hp + p.regen * dt); // Nanorreparación
@@ -762,6 +805,7 @@ class Game {
 
     if (p.dashT > 0) {
       p.dashT -= dt;
+      p.dashMoved = true;
       p.vx = p.dashX * p.dashSpeed;
       p.vy = p.dashY * p.dashSpeed;
       p.ghostT -= dt;
@@ -824,6 +868,45 @@ class Game {
       this.fx.spark(p.x + Math.cos(back) * 10, p.y + Math.sin(back) * 10, {
         count: 1, angle: back, spread: 0.5, speed: 140, color: Math.random() < 0.5 ? '#ff9100' : '#ff2bd6', life: 0.25, size: 2,
       });
+    }
+  }
+
+  // ENLACE: dos nodos unidos por un hilo giran alrededor de la nave; el hilo daña a lo que cruza y frena las balas
+  bladeEnds(p) {
+    const ca = Math.cos(p.bladeA), sa = Math.sin(p.bladeA);
+    return [p.x + ca * BLADE_R, p.y + sa * BLADE_R, p.x - ca * BLADE_R, p.y - sa * BLADE_R];
+  }
+
+  updateBlade(dt) {
+    const p = this.player;
+    if (!p.blade || !p.alive) return;
+    p.bladeA += dt * BLADE_SPIN;
+    const [x1, y1, x2, y2] = this.bladeEnds(p);
+    for (const e of this.enemies) {
+      if (!e.active) continue;
+      e.bladeCd = (e.bladeCd || 0) - dt;
+      if (e.bladeCd > 0) continue;
+      if (distSeg2(e.x, e.y, x1, y1, x2, y2) < (e.r + 5) ** 2) {
+        e.bladeCd = BLADE_TICK;
+        this.damageEnemy(e, BLADE_DMG * p.dmgMult, { color: '#9cc8ff', kx: e.x - p.x, ky: e.y - p.y, knock: 0.6 });
+      }
+    }
+    for (const b of this.enemyBullets) {
+      if (!b.dead && distSeg2(b.x, b.y, x1, y1, x2, y2) < (b.r + 4) ** 2) { b.dead = true; this.fx.spark(b.x, b.y, { count: 2, color: b.color, speed: 120, life: 0.3 }); }
+    }
+  }
+
+  drawBlade(c, t) {
+    const p = this.player;
+    if (!p.blade || !p.alive) return;
+    const [x1, y1, x2, y2] = this.bladeEnds(p);
+    c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2);
+    glowStroke(c, p.color, 2.6, 0.35);
+    c.strokeStyle = '#ffffff'; c.lineWidth = 1; c.stroke();
+    for (const [x, y] of [[x1, y1], [x2, y2]]) { // nodos
+      c.beginPath(); c.arc(x, y, 5, 0, TAU);
+      c.fillStyle = p.color; c.globalAlpha = 0.55; c.fill(); c.globalAlpha = 1;
+      glowStroke(c, '#ffffff', 1.4, 0.2);
     }
   }
 
@@ -1122,23 +1205,50 @@ class Game {
     if (e.shield) { dmg *= 0.3; o.color = '#7dffe0'; } // protegido por un Nexo de Escudo
     if (e.vuln) dmg *= e.vuln; // ventana de castigo de un jefe (p. ej. Cartógrafo plegando el mapa)
     // Dañar a un jefe carga la ult (salvo el propio rayo): ~1 ult por fase del encuentro
-    if (e.isBoss && !o.ult && this.bossGroup) {
+    if ((e.isBoss || e.isModule) && !o.ult && this.bossGroup) {
       this.addUlt((Math.min(dmg, Math.max(0, e.hp)) / this.bossGroup.maxHp) * 100 * ULT_PER_BOSS_PCT);
     }
+    if (e.wovenBy) { dmg *= WEAVE_MULT; o.color = '#c9d6ff'; } // enlazado por un Tejedor
+    if (e.type === 'thief' && this.player.lootLv) dmg *= 1 + 0.25 * this.player.lootLv; // Rastro de Botín
     e.hp -= dmg;
     e.hitFlash = 1;
     this.stats.dmg += dmg;
+    if (e.onHit) e.onHit(dmg, this); // p. ej. el Sifón suelta gemas al ser golpeado
     if (o.kx !== undefined) {
       const l = Math.hypot(o.kx, o.ky) || 1;
       const f = ((o.knock ?? 1) * 110) / (e.def.mass || 1);
       e.vx += (o.kx / l) * f; e.vy += (o.ky / l) * f;
     }
-    if (!this.demo) {
-      this.fx.text(e.x + rand(-10, 10), e.y - e.r - 4, Math.round(dmg),
-        o.crit ? { color: '#ffe600', size: 22, crit: true } : { color: o.color || '#ffffff', size: 14 });
-    }
+    if (!this.demo) this.showDamage(e, dmg, o);
     this.audio.hit();
     if (e.hp <= 0) this.killEnemy(e);
+  }
+
+  // Número de daño con fusión: el primer golpe sale al instante; los siguientes a ese enemigo se suman
+  // y salen juntos cada NUM_MERGE s (updateDamageNumbers). Críticos y el golpe que mata salen siempre al momento.
+  showDamage(e, dmg, o) {
+    e.numColor = o.color;
+    if (o.crit || e.hp <= 0 || !(e.numCd > 0)) {
+      this.emitDamage(e, dmg + (e.numAcc || 0), o.crit);
+      e.numAcc = 0; e.numCd = NUM_MERGE;
+    } else {
+      e.numAcc = (e.numAcc || 0) + dmg;
+    }
+  }
+
+  emitDamage(e, v, crit) {
+    this.fx.text(e.x + rand(-10, 10), e.y - e.r - 4, Math.round(v),
+      crit ? { color: '#ffe600', size: 22, crit: true } : { color: e.numColor || '#ffffff', size: 14 });
+  }
+
+  updateDamageNumbers(dt) {
+    for (const e of this.enemies) {
+      if (!(e.numCd > 0)) continue;
+      e.numCd -= dt;
+      if (e.numCd > 0) continue;
+      if (e.numAcc > 0 && e.active && !e.dead) { this.emitDamage(e, e.numAcc, false); e.numAcc = 0; e.numCd = NUM_MERGE; }
+      else e.numAcc = 0;
+    }
   }
 
   killEnemy(e) {
@@ -1150,7 +1260,10 @@ class Game {
     this.addWarp(e.x, e.y, 80 + e.r * 4, 22 + e.r * 1.2);
     if (e.def.big) this.hitStop = Math.max(this.hitStop, 0.085); // hit-stop en enemigos grandes
     this.audio.explode(size);
-    this.dropGems(e.x, e.y, e.xp);
+    // desprogramado (hilo cortado): XP extra · Ladrón: devuelve el botín (más con Rastro de Botín)
+    const loot = e.loot ? Math.round(e.loot * (1 + 0.5 * (this.player.lootLv || 0))) : 0;
+    this.dropGems(e.x, e.y, (e.stunT > 0 ? e.xp * 3 : e.xp) + loot);
+    if (loot && !this.demo) this.fx.text(e.x, e.y - 28, '+BOTÍN', { color: '#ffe45c', size: 14, crit: true, life: 1 });
     if (Math.random() < (e.def.big ? 0.15 : 0.02)) this.gems.push({ x: e.x, y: e.y, vx: rand(-60, 60), vy: rand(-60, 60), val: 0, heal: 15, pull: false, pt: 0, t: 0 });
     this.registerKill(e);
 
@@ -1253,10 +1366,105 @@ class Game {
 
   // ===================== Enemigos =====================
   spawnEnemy(type, x, y, opts = {}) {
+    if (type === 'yunta') return this.spawnYunta(x, y, opts); // grupo: dos Dardos unidos por un hilo
+    if (type === 'pylon') return this.spawnPylons(x, y);      // grupo: 2-3 pilones unidos por vallas
     const e = new Enemy(type, x, y, { hpMult: this.hpMult, ...opts });
     if (this.wd && this.wd.xpMult) e.xp = Math.round(e.xp * this.wd.xpMult); // p. ej. Asedio ×1,5
     this.enemies.push(e);
     return e;
+  }
+
+  // Yunta (Mundo 2): dos Dardos unidos por un hilo (opts.axis = dirección del hilo al aparecer). Devuelve el primero.
+  spawnYunta(x, y, opts = {}) {
+    const ax = opts.axis ?? rand(TAU), s = 90;
+    const mk = (sg) => this.spawnEnemy('fast', clamp(x + Math.cos(ax) * s * sg, 40, ARENA.w - 40), clamp(y + Math.sin(ax) * s * sg, 40, ARENA.h - 40));
+    const a = mk(1), b = mk(-1);
+    a.partner = b; b.partner = a; a.side = 1; b.side = -1;
+    this.links.push({ a, b, pair: true });
+    return a;
+  }
+
+  // ---- Pilones (Mundo 2): 2 (o 3 en triángulo) pilones fijos unidos por vallas de hilo.
+  // Cortar una valla la abre 5 s y vuelve a cerrarse; matar un pilón la quita para siempre.
+  spawnPylons(x, y) {
+    const n = Math.random() < 0.25 ? 3 : 2;
+    const ps = [];
+    const a0 = rand(TAU), R = n === 2 ? 150 : 170;
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i / n) * TAU;
+      const e = new Enemy('pylon', clamp(x + Math.cos(a) * R, 50, ARENA.w - 50), clamp(y + Math.sin(a) * R, 50, ARENA.h - 50), { hpMult: this.hpMult });
+      if (this.wd && this.wd.xpMult) e.xp = Math.round(e.xp * this.wd.xpMult);
+      this.enemies.push(e); ps.push(e);
+    }
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (n === 3 || j === i + 1) this.addFence(ps[i], ps[j]);
+    return ps[0];
+  }
+
+  addFence(a, b) {
+    this.links.push({ a, b, noTension: true, fence: true, onEnd: () => {
+      if (!a.dead && !b.dead) this.rearms.push({ a, b, t: 5 }); // cortada con el dash: se rearma
+    } });
+  }
+
+  // ---- Ladrón (Mundo 2)
+  nearestGem(x, y) {
+    let best = null, bd = 1400 * 1400;
+    for (const g of this.gems) {
+      if (g.dead || g.heal) continue;
+      const d = dist2(x, y, g.x, g.y);
+      if (d < bd) { bd = d; best = g; }
+    }
+    return best;
+  }
+
+  thiefGrab(e, gm) {
+    gm.dead = true; gm.x = gm.y = -1e5; // la gema desaparece del suelo (updateGems la limpia)
+    e.loot += gm.val; e.gemTarget = null;
+    if (!this.demo) this.fx.spark(e.x, e.y, { count: 4, color: '#ffe45c', speed: 160, life: 0.25 });
+    if (e.loot >= 4 && e.state !== 'flee') {
+      e.state = 'flee'; e.stateT = 9;
+      if (!this.demo) { this.fx.text(e.x, e.y - 24, '¡ROBA!', { color: '#ff8fb1', size: 13, crit: true, life: 0.9 }); this.audio.telegraph(); }
+    }
+  }
+
+  thiefEscape(e) { // se va con el botín: se pierde
+    e.dead = true;
+    if (!this.demo) {
+      this.fx.ring(e.x, e.y, { radius: 60, color: e.color, width: 2, life: 0.4 });
+      this.fx.text(e.x, e.y - 24, '¡SE ESCAPÓ!', { color: '#ff8fb1', size: 14, crit: true, life: 1.2 });
+    }
+  }
+
+  thiefDeliver(e) { // lo entrega a su jefe (Sifón): le cura
+    e.dead = true;
+    if (e.master) e.master.feed(e.loot);
+    if (!this.demo) this.fx.spark(e.x, e.y, { count: 8, color: '#b9b4ff', speed: 200, life: 0.3 });
+  }
+
+  pairCount() { let n = 0; for (const l of this.links) if (l.pair) n++; return n; } // Yuntas vivas
+
+  // Tejedor: víctimas posibles (aliados cercanos sin enlazar, ni jefes, ni otros tejedores)
+  weavePicks(w) {
+    const out = [];
+    for (const e of this.enemies) {
+      if (e === w || !e.active || e.isBoss || e.isModule || e.type === 'weaver' || e.wovenBy || e.stunT > 0) continue;
+      const d2 = dist2(e.x, e.y, w.x, w.y);
+      if (d2 < 450 * 450) out.push([d2, e]);
+    }
+    out.sort((p, q) => p[0] - q[0]);
+    return out.slice(0, 3).map((x) => x[1]);
+  }
+
+  // Une al Tejedor con cada víctima: reciben -40 % de daño mientras el hilo exista (cortarlo los aísla)
+  weave(w, targets) {
+    if (w.dead) return;
+    for (const t of targets) {
+      if (t.dead || !t.active || t.wovenBy) continue;
+      t.wovenBy = w;
+      this.links.push({ a: w, b: t, noTension: true, maxLen: 620, onEnd: () => { t.wovenBy = null; } });
+      if (!this.demo) this.fx.spark(t.x, t.y, { count: 5, color: HILO_COLOR, speed: 160, life: 0.25 });
+    }
+    if (!this.demo) this.fx.ring(w.x, w.y, { radius: 70, color: HILO_COLOR, width: 2, life: 0.35 });
   }
 
   spawnPos(minD = 420, maxD = 760) {
@@ -1286,9 +1494,9 @@ class Game {
     const p = this.player;
     const a = rand(TAU), perp = a + Math.PI / 2;
     const cx = p.x + Math.cos(a) * 620, cy = p.y + Math.sin(a) * 620;
-    const half = (wall.count - 1) / 2;
+    const half = (wall.count - 1) / 2, gap = wall.gap || 80;
     for (let i = -half; i <= half; i++) {
-      this.spawnEnemy(wall.type, clamp(cx + Math.cos(perp) * i * 80, 80, ARENA.w - 80), clamp(cy + Math.sin(perp) * i * 80, 80, ARENA.h - 80));
+      this.spawnEnemy(wall.type, clamp(cx + Math.cos(perp) * i * gap, 80, ARENA.w - 80), clamp(cy + Math.sin(perp) * i * gap, 80, ARENA.h - 80), { axis: perp });
     }
   }
 
@@ -1325,7 +1533,7 @@ class Game {
       for (const e of list) {
         if (!e.active) continue;
         const rr = e.r + p.r * 0.75;
-        if (e.def.dmg > 0 && dist2(e.x, e.y, p.x, p.y) < rr * rr) {
+        if (e.def.dmg > 0 && !(e.stunT > 0) && dist2(e.x, e.y, p.x, p.y) < rr * rr) {
           this.hurtPlayer(e.def.dmg * (e.isBoss && e.state === 'charge' ? 1.4 : 1));
           break;
         }
@@ -1339,12 +1547,106 @@ class Game {
       if (s.type !== 'support' || !s.active) continue;
       s.links = [];
       for (const e of this.enemies) {
-        if (e === s || !e.active || e.isBoss || e.type === 'support') continue;
+        if (e === s || !e.active || e.isBoss || e.isModule || e.type === 'support') continue;
         if (dist2(e.x, e.y, s.x, s.y) < SUPPORT_R * SUPPORT_R) {
           e.shield = true;
           e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.06 * dt);
           s.links.push(e);
         }
+      }
+    }
+  }
+
+  // ===================== Hilos (Mundo 2) =====================
+  // Un hilo une a dos enemigos. Daña si lo cruzas; el dash lo corta (los dos quedan desprogramados);
+  // si uno muere, el otro se suelta con furia. Inofensivo mientras alguno de los dos aún aparece.
+  updateLinks(dt) {
+    if (this.rearms.length) { // vallas de pilones cortadas: se vuelven a tender
+      for (const r of this.rearms) r.t -= dt;
+      for (const r of this.rearms) if (r.t <= 0 && !r.a.dead && !r.b.dead) this.addFence(r.a, r.b);
+      this.rearms = this.rearms.filter((r) => r.t > 0 && !r.a.dead && !r.b.dead);
+    }
+    if (!this.links.length) return;
+    const p = this.player;
+    const dashing = p.alive && p.dashMoved;
+    const keep = [];
+    for (const L of this.links) {
+      const { a, b } = L;
+      if (a.dead || b.dead) { // uno murió: en una Yunta, el otro se suelta con furia
+        const s = a.dead ? b : a;
+        if (L.pair && !s.dead) {
+          s.partner = null; s.rage = 3;
+          if (!this.demo) this.fx.spark(s.x, s.y, { count: 8, color: HILO_COLOR, speed: 220, life: 0.3 });
+        }
+        if (L.onEnd) L.onEnd();
+        continue;
+      }
+      if (a.spawnT > 0 || b.spawnT > 0) { keep.push(L); continue; }
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+      if (L.maxLen && d > L.maxLen) { // demasiado estirado: se rompe
+        if (!this.demo) this.fx.spark((a.x + b.x) / 2, (a.y + b.y) / 2, { count: 6, color: HILO_COLOR, speed: 200, life: 0.3 });
+        if (L.onEnd) L.onEnd();
+        continue;
+      }
+      // tensión: si se alejan más del largo máximo, se arrastran el uno al otro
+      if (!L.noTension && d > LINK_MAX) {
+        const k = ((d - LINK_MAX) * Math.min(1, 8 * dt) * 0.5) / d;
+        a.x += dx * k; a.y += dy * k; b.x -= dx * k; b.y -= dy * k;
+      }
+      if (dashing && (segsIntersect(p.dashPX, p.dashPY, p.x, p.y, a.x, a.y, b.x, b.y) || distSeg2(p.x, p.y, a.x, a.y, b.x, b.y) < (p.r + 6) ** 2)) {
+        this.cutLink(L);
+        if (L.onEnd) L.onEnd();
+        continue;
+      }
+      if (p.alive && !this.demo && distSeg2(p.x, p.y, a.x, a.y, b.x, b.y) < (p.r * 0.7 + 2) ** 2) this.hurtPlayer(LINK_DMG);
+      keep.push(L);
+    }
+    this.links = keep;
+  }
+
+  cutLink(L) {
+    const { a, b } = L;
+    for (const e of [a, b]) {
+      if (e.isBoss) { if (e.onCut) e.onCut(L, this); continue; } // los jefes no se desprograman (algunos reaccionan al corte)
+      e.partner = null; e.stunT = e.isModule ? 2.2 : LINK_STUN; e.vx = e.vy = 0; e.hitFlash = 1; // módulo de la Colmena: más tiempo (y ×1,5 de daño)
+    }
+    this.score += 50;
+    this.stats.cuts++;
+    if (this.demo) return;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const cut = this.player.cutter; // Filo Cortante: cada corte lanza una descarga que daña alrededor
+    if (cut) {
+      const dmg = 22 * cut * this.player.dmgMult;
+      for (const e of this.enemies.slice()) {
+        if (!e.active || dist2(e.x, e.y, mx, my) > (150 + e.r) ** 2) continue;
+        this.damageEnemy(e, dmg, { color: HILO_COLOR, kx: e.x - mx, ky: e.y - my, knock: 1.5 });
+      }
+      this.fx.ring(mx, my, { radius: 150, color: HILO_COLOR, width: 4, life: 0.35 });
+    }
+    this.fx.beam(a.x, a.y, b.x, b.y, HILO_COLOR, 5, 0.25);
+    this.fx.ring(mx, my, { radius: 70, color: HILO_COLOR, width: 3, life: 0.3 });
+    this.fx.spark(mx, my, { count: 14, color: HILO_COLOR, speed: 300, life: 0.4 });
+    this.fx.text(mx, my - 22, 'CORTE', { color: HILO_COLOR, size: 14, crit: true, life: 0.9 });
+    this.audio.zap();
+  }
+
+  drawLinks(c, t) {
+    for (const { a, b } of this.links) {
+      if (a.dead || b.dead) continue;
+      c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      if (a.spawnT <= 0 && b.spawnT <= 0) {
+        c.globalAlpha = 0.9;
+        glowStroke(c, HILO_COLOR, 2.2, 0.4);
+        c.globalAlpha = 1;
+        for (let i = 0; i < 3; i++) { // pulsos que viajan por el hilo: está activo
+          const k = (t * 0.9 + i / 3) % 1;
+          c.beginPath(); c.arc(lerp(a.x, b.x, k), lerp(a.y, b.y, k), 2.2, 0, TAU);
+          c.fillStyle = '#ffffff'; c.fill();
+        }
+      } else { // aún aparecen: hilo tenue y discontinuo, no daña
+        c.setLineDash([6, 8]); c.globalAlpha = 0.25;
+        c.strokeStyle = HILO_COLOR; c.lineWidth = 1; c.stroke();
+        c.setLineDash([]); c.globalAlpha = 1;
       }
     }
   }
@@ -1484,37 +1786,28 @@ class Game {
     const x = clamp(p.x + Math.cos(toC) * 560, 120, ARENA.w - 120);
     const y = clamp(p.y + Math.sin(toC) * 560, 120, ARENA.h - 120);
     const kind = this.bossKind(), lvl = 1; // sin MK-n: cada jefe aparece una vez por mundo
-    let members, name;
-    if (kind === 'twins') {
-      // Gemelos Binarios: aparecen juntos al mismo lado, así el rayo no te atrapa al nacer
-      const perp = toC + Math.PI / 2;
-      const a = new Twin(clamp(x + Math.cos(perp) * 230, 80, ARENA.w - 80), clamp(y + Math.sin(perp) * 230, 80, ARENA.h - 80), 'chaser', lvl);
-      const b = new Twin(clamp(x - Math.cos(perp) * 230, 80, ARENA.w - 80), clamp(y - Math.sin(perp) * 230, 80, ARENA.h - 80), 'gunner', lvl);
-      a.partner = b; b.partner = a;
-      members = [a, b];
-      name = lvl > 1 ? `GEMELOS BINARIOS MK-${lvl}` : 'GEMELOS BINARIOS';
-    } else {
-      const b = kind === 'carto' ? new Cartographer(x, y, lvl) : new Boss(x, y, lvl);
-      members = [b];
-      name = b.name;
-    }
+    const { members, name, extra = [], extraHp = 0 } = BOSS_BUILDERS[kind](x, y, lvl, toC);
     // Vida de los jefes según el mundo (world.bossHp; en los Gemelos es la de cada uno)
     const hp = this.world.bossHp && this.world.bossHp[kind];
     if (hp) for (const m of members) m.maxHp = m.hp = hp;
-    this.bossGroup = { name, kind, members, twins: members.length === 2, firstDeathT: null, maxHp: members.reduce((s, m) => s + m.maxHp, 0) };
+    this.bossGroup = { name, kind, members, twins: members.length === 2, firstDeathT: null, maxHp: members.reduce((s, m) => s + m.maxHp, 0) + extraHp };
     for (const m of members) {
       this.enemies.push(m);
       this.addWarp(m.x, m.y, 600, -80);
       this.fx.ring(m.x, m.y, { radius: 400, color: m.color, width: 6, life: 1.2 });
     }
+    for (const m of extra) this.enemies.push(m);
     this.addShake(0.6);
     // Alerta + música de jefe (más rápida, grave e intensa) mientras siga vivo
     this.audio.bossAlert();
-    if (!this.demo) this.audio.setMusic('boss');
+    if (!this.demo) this.music('boss');
   }
 
-  // Jefe de cada oleada según el mundo (Mundo 1: 3 Hipernúcleo · 7 Gemelos · 11 Cartógrafo)
-  bossKind(wave = this.wave) { return this.world.bosses[wave] || 'core'; }
+  // Jefe de cada oleada según el mundo (Mundo 1: 3 Hipernúcleo · 7 Gemelos · 11 Cartógrafo). Sin jefe: undefined.
+  bossKind(wave = this.wave) { return this.world.bosses[wave]; }
+
+  // Música del modo ('normal' | 'boss') según el tema del mundo; null = silencio
+  music(mode) { this.audio.setMusic(mode && (this.theme.music[mode] || mode)); }
 
   startBossDeath(b) {
     if (b.dying > 0) return;
@@ -1527,6 +1820,7 @@ class Game {
     this.slowT = last ? 1.4 : 0.6;
     this.addShake(0.6);
     if (last) {
+      for (const m of b.modules || []) { if (!m.dead) { m.dead = true; this.fx.explosion(m.x, m.y, m.color, 0.8); } } // los módulos caen con el núcleo
       this.audio.bossDie();
       // las balas enemigas se desintegran
       for (const eb of this.enemyBullets) this.fx.spark(eb.x, eb.y, { count: 2, color: eb.color, speed: 120, life: 0.4 });
@@ -1587,22 +1881,23 @@ class Game {
       this.ui.banner('JEFE DERROTADO', `+${total.toLocaleString('es-ES')} PUNTOS · ¡SIGUE SOBREVIVIENDO!`, 'gold');
     }
     this.bossGroup = null;
-    const kind = g ? g.kind : 'core';
+    const kind = g ? g.kind : null;
     // Último jefe del mundo: victoria (sin oleada siguiente ni reroll)
     if (!this.demo && this.wave >= this.world.lastWave) { this.unlockBossShip(kind); this.winWorld(); return; }
     this.player.rerolls++; // recompensa: +1 reroll por jefe derrotado
     if (!this.demo) {
-      this.audio.setMusic('normal');
+      this.music('normal');
       this.fx.text(this.player.x, this.player.y - 60, '+1 REROLL', { color: '#ffe600', size: 16, crit: true, life: 1.6, vy: -30 });
     }
     this.unlockBossShip(kind);
     this.startWave(this.wave + 1, 4.5);
   }
 
-  // Desbloqueos: Hipernúcleo -> TITÁN · Gemelos Binarios -> TECNOMANTE (el Cartógrafo desbloquea el Mundo 2)
+  // Desbloqueo por jefe: lo dice la ficha del jefe en el mundo (world.bossInfo[kind].ship)
+  // Mundo 1: Hipernúcleo -> TITÁN · Gemelos Binarios -> TECNOMANTE (el Cartógrafo desbloquea el Mundo 2)
   unlockBossShip(kind) {
-    if (kind === 'twins') this.unlockShip('techno');
-    else if (kind === 'core') this.unlockShip('titan');
+    const ship = kind && this.world.bossInfo?.[kind]?.ship;
+    if (ship) this.unlockShip(ship);
   }
 
   // ===================== Oleadas =====================
@@ -1619,6 +1914,8 @@ class Game {
       mix[type] = weight * (n === w ? W.introBoost : 1); // el recién llegado aparece más a menudo
       if (n === w) intro = type;
     }
+    // Veteranos: especiales del mundo anterior que vuelven a partir de una oleada (sin presentación, ya los conoces)
+    if (W.veterans && n >= W.veterans.from) Object.assign(mix, W.veterans.mix);
     if (this.isBossWave(n)) {
       const escort = W.bossEscort[this.bossKind(n)];
       return { boss: true, mix: { ...escort }, max: W.bossEscortMax, intro: null }; // ritmo: world.escortRate
@@ -1661,7 +1958,7 @@ class Game {
     for (const b of Object.keys(W.bosses).map(Number)) if (b < n && b + 1 > base) base = b + 1;
     this.wavePlan ||= {};
     if (!this.wavePlan[base]) {
-      const bag = Object.keys(W.waveKinds);
+      const bag = Object.keys(W.waveKinds).filter((k) => (W.waveKinds[k].from || 0) <= base);
       for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
       this.wavePlan[base] = bag;
     }
@@ -1684,7 +1981,8 @@ class Game {
     const cap = this.typeCap(type);
     if (cap === Infinity) return type;
     let n = 0;
-    for (const e of this.enemies) if (e.type === type && !e.dead && !e.gen) n++;
+    if (type === 'yunta') n = this.pairCount();
+    else for (const e of this.enemies) if (e.type === type && !e.dead && !e.gen) n++;
     if (n < cap) return type;
     return Array.isArray(fallback) ? fallback[Math.floor(Math.random() * fallback.length)] : fallback;
   }
@@ -1701,7 +1999,7 @@ class Game {
       if (!e.active) continue; // los que aún estaban apareciendo se desvanecen sin premio
       killed++;
       this.fx.explosion(e.x, e.y, e.color, Math.min(1, e.r / 26));
-      this.dropGems(e.x, e.y, e.xp);
+      this.dropGems(e.x, e.y, e.xp + (e.loot || 0));
       this.stats.kills++;
       this.score += Math.round(e.score * this.mult);
     }
@@ -1760,7 +2058,7 @@ class Game {
     this.bossLullT = 0;
     this.introType = this.wd.intro;
     if (this.demo || this.state !== 'playing') return;
-    this.fx.ring(this.player.x, this.player.y, { radius: 300, color: '#00f0ff', width: 3, life: 0.8 });
+    this.fx.ring(this.player.x, this.player.y, { radius: 300, color: this.theme.accent, width: 3, life: 0.8 });
     const delay = breakT ? 2600 : 0;
     const info = this.wd.intro && NEW_INFO[this.wd.intro];
     const runId = this.runId;
@@ -1769,7 +2067,7 @@ class Game {
       this.purgeForBoss();
       const kind = this.bossKind(n);
       later(delay, () => {
-        this.ui.banner('⚠ ALERTA ⚠', kind === 'twins' ? 'SE APROXIMAN LOS GEMELOS BINARIOS' : `SE APROXIMA UN JEFE: ${BOSS_TITLE[kind]}`, 'warn');
+        this.ui.banner('⚠ ALERTA ⚠', this.world.bossInfo[kind].alert, 'warn');
         this.audio.bossWarn();
       });
       if (info) later(delay + 3000, () => this.ui.banner(`NUEVA AMENAZA: ${info[0]}`, info[1], 'warn'));
@@ -1777,7 +2075,9 @@ class Game {
       const K = this.world.waveKinds[this.wd.kind];
       const title = n >= this.world.kindsFrom ? `OLEADA ${n} · ${K.name}` : `OLEADA ${n}`;
       later(delay, () => {
+        const vet = this.world.veterans && n === this.world.veterans.from;
         if (info) this.ui.banner(title, `NUEVA AMENAZA: ${info[0]} · ${info[1]}`, 'warn');
+        else if (vet) this.ui.banner(this.world.veterans.title, this.world.veterans.hint, 'warn');
         else this.ui.banner(title, K.hint, this.wd.kind === 'assault' ? undefined : 'warn');
       });
     }
@@ -1803,6 +2103,8 @@ class Game {
     if (this.introType && this.waveT > 1.5) {
       const type = this.introType;
       this.introType = null;
+      // la oleada 1 no muestra banner de oleada: el estreno de la primera amenaza se anuncia aquí
+      if (this.wave === 1 && !this.demo && NEW_INFO[type]) this.ui.banner(`NUEVA AMENAZA: ${NEW_INFO[type][0]}`, NEW_INFO[type][1], 'warn');
       const n = type === 'support' || type === 'vortex' ? 1 : 2;
       for (let i = 0; i < n; i++) {
         const [x, y] = this.spawnPos(type === 'kamikaze' || type === 'phase' ? 380 : 450);
@@ -1898,14 +2200,14 @@ class Game {
   openLevelUp() {
     const p = this.player;
     if (this.demo) {
-      while (this.pendingLevels > 0) { applyUpgrade(p, rollChoices(p, 3)[0], this); this.pendingLevels--; }
+      while (this.pendingLevels > 0) { applyUpgrade(p, rollChoices(p, 3, this.worldId)[0], this); this.pendingLevels--; }
       return;
     }
     this.state = 'levelup';
     this.audio.levelUp();
     this.audio.duck(true);
     this.fx.ring(p.x, p.y, { radius: 200, color: '#ffe600', width: 5, life: 0.6 });
-    const choices = rollChoices(p, 3);
+    const choices = rollChoices(p, 3, this.worldId);
     this.luLevel = p.level - this.pendingLevels + 1;
     this.luPick = (u) => {
       applyUpgrade(p, u, this);
@@ -1937,7 +2239,7 @@ class Game {
     if (this.state !== 'levelup' || !this.ui.cardsReady || p.rerolls <= 0) return;
     p.rerolls--;
     this.audio.select();
-    this.ui.showLevelUp(rollChoices(p, 3), p, this.luPick, this.luLevel);
+    this.ui.showLevelUp(rollChoices(p, 3, this.worldId), p, this.luPick, this.luLevel);
   }
 
   // ===================== Render =====================
@@ -1946,7 +2248,7 @@ class Game {
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     c.globalCompositeOperation = 'source-over';
     c.globalAlpha = 1;
-    c.fillStyle = '#05010d';
+    c.fillStyle = this.theme.bg;
     c.fillRect(0, 0, this.vw, this.vh);
 
     this.drawStars(c);
@@ -1964,7 +2266,9 @@ class Game {
     this.drawGems(c, t);
     this.drawTrail(c, t);
     this.drawTwinBeam(c);
+    this.drawLinks(c, t);
     for (const e of this.enemies) e.draw(c, t);
+    this.drawBlade(c, t);
     this.drawEnemyBullets(c, t);
     this.drawBullets(c);
     this.drawMissiles(c);
@@ -1983,7 +2287,7 @@ class Game {
       let x = (s.x * W * 1.5 - this.cam.x * s.z * this.zoom) % W; if (x < 0) x += W;
       let y = (s.y * H * 1.5 - this.cam.y * s.z * this.zoom) % H; if (y < 0) y += H;
       c.globalAlpha = 0.25 + s.z;
-      c.fillStyle = s.c;
+      c.fillStyle = this.theme.stars[s.k];
       c.fillRect(x, y, s.s, s.s);
     }
     c.globalAlpha = 1;
@@ -2034,9 +2338,9 @@ class Game {
       }
     }
     c.lineWidth = 1;
-    c.strokeStyle = 'rgba(110,60,255,0.16)';
+    c.strokeStyle = this.theme.gridMinor;
     c.stroke(minor);
-    c.strokeStyle = 'rgba(0,200,255,0.22)';
+    c.strokeStyle = this.theme.gridMajor;
     c.lineWidth = 1.5;
     c.stroke(major);
   }
@@ -2045,14 +2349,14 @@ class Game {
     const pulse = 0.7 + 0.3 * Math.sin(t * 2);
     c.globalAlpha = pulse;
     c.beginPath(); c.rect(0, 0, ARENA.w, ARENA.h);
-    glowStroke(c, '#ff2bd6', 3, 0.3);
+    glowStroke(c, this.theme.arenaEdge, 3, 0.3);
     c.globalAlpha = 1;
     const L = 60;
     c.beginPath();
     for (const [x, y, sx, sy] of [[0, 0, 1, 1], [ARENA.w, 0, -1, 1], [0, ARENA.h, 1, -1], [ARENA.w, ARENA.h, -1, -1]]) {
       c.moveTo(x + sx * 10, y + sy * (10 + L)); c.lineTo(x + sx * 10, y + sy * 10); c.lineTo(x + sx * (10 + L), y + sy * 10);
     }
-    glowStroke(c, '#00f0ff', 3);
+    glowStroke(c, this.theme.arenaCorner, 3);
   }
 
   drawGems(c, t) {

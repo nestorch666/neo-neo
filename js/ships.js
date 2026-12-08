@@ -14,6 +14,10 @@ export const SHIPS = [
     id: 'techno', name: 'TECNOMANTE', tag: 'ENJAMBRE', color: '#b44dff',
     stats: 'Disparo ligero · 2 drones permanentes · Imán +60%', req: 'Vence a los Gemelos Binarios (Mundo 1)',
   },
+  {
+    id: 'link', name: 'ENLACE', tag: 'HILO', color: '#4d9bff',
+    stats: 'Hoja giratoria entre 2 nodos · Frena balas', req: 'Vence al Sifón (Mundo 2)',
+  },
 ];
 
 export const shipById = (id) => SHIPS.find((s) => s.id === id) || SHIPS[0];
@@ -26,7 +30,7 @@ export function applyShip(p, id) {
   p.color = s.color;
   p.bulletColor = '#a8fdff';
   p.baseHp = 100; p.baseOrbitals = 0; p.baseDrones = 0; p.baseMagnet = 130; p.baseSpeed = 330;
-  p.dashRam = false;
+  p.dashRam = false; p.blade = false;
   if (s.id === 'titan') {
     p.baseHp = 140;
     p.baseOrbitals = 1;
@@ -39,6 +43,9 @@ export function applyShip(p, id) {
     p.baseDrones = 2;
     p.baseMagnet = 130 * 1.6;
     p.bulletColor = '#e2b8ff';
+  } else if (s.id === 'link') {
+    p.blade = true; // dos nodos unidos por un hilo giran alrededor de la nave (ver updateBlade en main.js)
+    p.bulletColor = '#cfe4ff';
   }
   p.maxHp = p.hp = p.baseHp;
   p.orbitals = p.baseOrbitals;

@@ -4,6 +4,7 @@ import { TAU, rand, clamp, angleDiff, polyPath, glowStroke, distSeg2 } from './u
 export const KAMI_R = 120;    // radio de explosión del Detonador
 export const SUPPORT_R = 170; // radio del aura del Nexo
 export const VORTEX_R = 280;  // radio del campo gravitacional
+export const HILO_COLOR = '#e8f0ff'; // hilos del Mundo 2: blanco-plata, reservado (ningún enemigo ni gema lo usa)
 
 export const ENEMY_TYPES = {
   // Dardo: rápido, zigzaguea hacia el jugador
@@ -20,7 +21,17 @@ export const ENEMY_TYPES = {
   support:  { name: 'Nexo de Escudo',      hp: 70,  speed: 95,  accel: 320, r: 18, color: '#00ffc8', sides: 6, xp: 5, score: 50, dmg: 8,  mass: 2 },
   phase:    { name: 'Espectro de Fase',    hp: 34,  speed: 165, accel: 600, r: 14, color: '#c77dff', sides: 4, xp: 4, score: 40, dmg: 18, mass: 1 },
   vortex:   { name: 'Pozo Gravitacional',  hp: 240, speed: 42,  accel: 120, r: 24, color: '#9d4dff', sides: 0, xp: 8, score: 80, dmg: 20, mass: 8, big: true },
+  // --- Mundo 2 (LA RED). Familia lima: los constructores de la red (Tejedor y Colmena)
+  // Tejedor: mantiene la distancia y une aliados con hilos (los enlazados reciben -40 % de daño)
+  weaver:   { name: 'Tejedor',   hp: 60,  speed: 82,  accel: 300, r: 19, color: '#c3ff4d', sides: 6, xp: 5, score: 50, dmg: 10, mass: 3 },
+  // Ladrón: roba gemas del suelo y huye con ellas (si muere, las devuelve; si escapa, se pierden)
+  thief:    { name: 'Ladrón',    hp: 34,  speed: 195, accel: 700, r: 13, color: '#ff8fb1', sides: 3, xp: 4, score: 40, dmg: 6,  mass: 0.8 },
+  // Reflejo: copia tu posición en espejo respecto al centro de la arena y dispara hacia ti
+  mirror:   { name: 'Reflejo',   hp: 40,  speed: 270, accel: 800, r: 14, color: '#8ad1ff', sides: 4, xp: 4, score: 40, dmg: 14, mass: 1 },
+  // Pilón: fijo e inofensivo al tacto; sus hilos forman vallas (se rearman 5 s después de cortarlas, salvo que mates un pilón)
+  pylon:    { name: 'Pilón',     hp: 90,  speed: 0,   accel: 0,   r: 16, color: '#8fd400', sides: 6, xp: 4, score: 40, dmg: 0,  mass: 500 },
 };
+export const WEAVE_MULT = 0.6; // daño que reciben los enlazados por un Tejedor
 
 // Texto de presentación cuando aparece un enemigo nuevo
 export const NEW_INFO = {
@@ -29,9 +40,16 @@ export const NEW_INFO = {
   support:  ['NEXO DE ESCUDO', 'PROTEGE Y REPARA A SUS ALIADOS: ELIMÍNALO PRIMERO'],
   phase:    ['ESPECTRO DE FASE', 'SE TELETRANSPORTA DELANTE DE TI'],
   vortex:   ['POZO GRAVITACIONAL', 'ATRAE TU NAVE Y CURVA TUS DISPAROS'],
+  // Mundo 2 (LA RED)
+  yunta:    ['YUNTA ENLAZADA', 'SU HILO DAÑA · CÓRTALO CON EL DASH'],
+  weaver:   ['TEJEDOR', 'ENLAZA ALIADOS: -40% DE DAÑO · CORTA EL HILO CON EL DASH'],
+  thief:    ['LADRÓN', 'ROBA TUS GEMAS Y HUYE · MÁTALO PARA RECUPERARLAS'],
+  mirror:   ['REFLEJO', 'COPIA TU POSICIÓN EN ESPEJO Y DISPARA HACIA TI'],
+  pylon:    ['PILÓN', 'FORMA VALLAS DE HILO · CÓRTALAS CON EL DASH O ROMPE UN PILÓN'],
 };
 
 let nextId = 1;
+export const newId = () => nextId++; // para las entidades definidas en otros archivos (jefes del Mundo 2)
 
 // Dibuja un polígono a partir de puntos locales rotados
 function rotPoly(c, x, y, a, pts, s = 1) {
@@ -77,6 +95,11 @@ export class Enemy {
     this.fused = false; this.fuseT = 0; this.byPlayer = false; this.beep = 0;
     this.phased = false; this.dest = null;
     this.shield = false; this.links = null;
+    // Mundo 2 (hilos): pareja enlazada, lado que ocupa, desprogramado (hilo cortado) y furia al soltarse
+    this.partner = null; this.side = 1; this.stunT = 0; this.rage = 0;
+    this.wovenBy = null; this.targets = null; // Tejedor: quién me protege / a quiénes va a enlazar
+    this.puppet = null; // marioneta del Coreógrafo (guion de movimiento)
+    this.loot = 0; this.gemTarget = null; this.master = null; // Ladrón: gemas robadas, gema que persigue, jefe al que las lleva
   }
 
   // Un enemigo "activo" puede recibir y causar daño
@@ -97,6 +120,36 @@ export class Enemy {
     this.hitFlash = Math.max(0, this.hitFlash - dt * 7);
     this.orbCd -= dt;
 
+    // Desprogramado (le cortaron el hilo con el dash): inerte e inofensivo unos instantes
+    if (this.stunT > 0) {
+      this.stunT -= dt;
+      const k = Math.exp(-6 * dt);
+      this.vx *= k; this.vy *= k;
+      this.x = clamp(this.x + this.vx * dt, this.r, g.arena.w - this.r);
+      this.y = clamp(this.y + this.vy * dt, this.r, g.arena.h - this.r);
+      this.angle += dt * 0.5;
+      return;
+    }
+
+    // Marioneta del Coreógrafo: se mueve por guion, no por IA (en línea recta o en órbita alrededor del jefe)
+    if (this.puppet) {
+      const pu = this.puppet;
+      if (pu.kind === 'line') {
+        this.x += pu.vx * dt; this.y += pu.vy * dt; this.angle += dt * 3;
+        if (this.x < -40 || this.x > g.arena.w + 40) this.dead = true; // sale de la arena: desaparece sin premio
+        return;
+      }
+      if (pu.kind === 'orbit') {
+        if (pu.boss.dead || pu.boss.dying > 0) this.puppet = null;
+        else {
+          pu.a += pu.w * dt;
+          this.x = pu.boss.x + Math.cos(pu.a) * pu.r; this.y = pu.boss.y + Math.sin(pu.a) * pu.r;
+          this.angle += dt; this.vx = this.vy = 0;
+          return;
+        }
+      }
+    }
+
     const p = g.player;
     const dx = p.x - this.x, dy = p.y - this.y;
     const d = Math.hypot(dx, dy) || 1;
@@ -106,9 +159,20 @@ export class Enemy {
     switch (this.type) {
       case 'fast': {
         this.wobble += dt * 7;
-        const w = Math.sin(this.wobble) * 0.65;
-        tx = (nx - ny * w) * this.speed;
-        ty = (ny + nx * w) * this.speed;
+        let ax = nx, ay = ny;
+        const q = this.partner;
+        if (q && !q.dead) {
+          // Yunta: cada uno se coloca a un lado del jugador para tender el hilo por delante de él
+          const mx = (this.x + q.x) / 2, my = (this.y + q.y) / 2;
+          const ud = Math.hypot(p.x - mx, p.y - my) || 1;
+          const ux = (p.x - mx) / ud, uy = (p.y - my) / ud;
+          const off = Math.min(170, ud * 0.6) * this.side;
+          const gx = p.x - uy * off - this.x, gy = p.y + ux * off - this.y, gd = Math.hypot(gx, gy) || 1;
+          ax = gx / gd; ay = gy / gd;
+        }
+        const w = Math.sin(this.wobble) * (q ? 0.25 : 0.65);
+        tx = (ax - ay * w) * this.speed;
+        ty = (ay + ax * w) * this.speed;
         this.angle = Math.atan2(this.vy, this.vx);
         break;
       }
@@ -264,6 +328,96 @@ export class Enemy {
         break;
       }
 
+      // ---- Tejedor: se queda a distancia, se detiene 0,8 s (aviso: hilos tenues hacia sus víctimas) y las enlaza
+      case 'weaver': {
+        this.angle += dt * 0.8;
+        if (this.state !== 'cast') {
+          const range = 380;
+          const s = d > range + 60 ? 1 : d < range - 90 ? -1 : 0;
+          this.wobble += dt * 0.7;
+          const strafe = Math.sin(this.wobble) * 0.5;
+          tx = (nx * s - ny * strafe) * this.speed;
+          ty = (ny * s + nx * strafe) * this.speed;
+          this.stateT -= dt;
+          if (this.stateT <= 0 && p.alive) {
+            const picks = g.weavePicks(this);
+            if (picks.length) { this.targets = picks; this.state = 'cast'; this.stateT = 0.8; g.audio.telegraph(); }
+            else this.stateT = 1.2;
+          }
+        } else {
+          this.stateT -= dt;
+          if (this.stateT <= 0) { g.weave(this, this.targets); this.targets = null; this.state = 'move'; this.stateT = 6.5; }
+        }
+        break;
+      }
+
+      // ---- Ladrón: va a por la gema más cercana; con 4 de botín huye (al borde, o hacia su jefe) y lo pierde todo si escapa
+      case 'thief': {
+        this.angle += dt * 2.5;
+        if (this.master && (this.master.dead || this.master.dying > 0)) this.master = null;
+        if (this.state === 'flee') {
+          this.stateT -= dt;
+          let gx, gy;
+          if (this.master) { gx = this.master.x; gy = this.master.y; }
+          else { const ax = this.x - p.x, ay = this.y - p.y, ad = Math.hypot(ax, ay) || 1; gx = this.x + (ax / ad) * 400; gy = this.y + (ay / ad) * 400; }
+          const ex = gx - this.x, ey = gy - this.y, ed = Math.hypot(ex, ey) || 1;
+          tx = (ex / ed) * this.speed * 1.05; ty = (ey / ed) * this.speed * 1.05;
+          if (this.master) { if (ed < this.master.r + 30) g.thiefDeliver(this); }
+          else if (this.stateT <= 0 || this.x < 70 || this.x > g.arena.w - 70 || this.y < 70 || this.y > g.arena.h - 70) g.thiefEscape(this);
+        } else {
+          this.fireT -= dt; // temporizador de búsqueda
+          let tg = this.gemTarget;
+          if (!tg || tg.dead || this.fireT <= 0) { this.fireT = 0.4; tg = this.gemTarget = g.nearestGem(this.x, this.y); }
+          if (tg) {
+            const ex = tg.x - this.x, ey = tg.y - this.y, ed = Math.hypot(ex, ey) || 1;
+            tx = (ex / ed) * this.speed; ty = (ey / ed) * this.speed;
+            if (ed < this.r + 12) g.thiefGrab(this, tg);
+          } else if (this.loot > 0) { // no quedan gemas que robar: se marcha con lo que lleva
+            this.state = 'flee'; this.stateT = 9;
+          } else { // sin gemas ni botín: ronda lejos del jugador
+            const s = d > 560 ? 1 : d < 400 ? -1 : 0;
+            this.wobble += dt * 0.8;
+            const strafe = Math.sin(this.wobble) * 0.6;
+            tx = (nx * s - ny * strafe) * this.speed * 0.7; ty = (ny * s + nx * strafe) * this.speed * 0.7;
+          }
+        }
+        break;
+      }
+
+      // ---- Reflejo: se coloca donde estaría tu imagen en un espejo en el centro de la arena (nunca encima de ti) y dispara
+      case 'mirror': {
+        const rx = g.arena.w - p.x, ry = g.arena.h - p.y;
+        let gx = rx, gy = ry;
+        const ddx = rx - p.x, ddy = ry - p.y, dd = Math.hypot(ddx, ddy);
+        if (dd < 240) { // si el espejo cae sobre ti, se queda a 240 en esa dirección
+          const ux = dd > 1 ? ddx / dd : 1, uy = dd > 1 ? ddy / dd : 0;
+          gx = p.x + ux * 240; gy = p.y + uy * 240;
+        }
+        const ex = gx - this.x, ey = gy - this.y, ed = Math.hypot(ex, ey) || 1;
+        const s = Math.min(1, ed / 60) * this.speed;
+        tx = (ex / ed) * s; ty = (ey / ed) * s;
+        this.angle = Math.atan2(dy, dx);
+        if (d < 760 && p.alive) {
+          this.fireT -= dt;
+          this.charge = this.fireT < 0.5 ? 1 - this.fireT / 0.5 : 0; // telegrafía el disparo
+          if (this.fireT <= 0) {
+            this.fireT = rand(2.0, 2.8); this.charge = 0;
+            const a = this.angle;
+            g.enemyBullet(this.x + Math.cos(a) * this.r, this.y + Math.sin(a) * this.r, a, 360, '#8ad1ff', 6, 10);
+            g.fx.spark(this.x + Math.cos(a) * this.r, this.y + Math.sin(a) * this.r, { count: 5, angle: a, spread: 0.7, speed: 250, color: '#8ad1ff', life: 0.2 });
+            g.audio.enemyShoot();
+          }
+        }
+        break;
+      }
+
+      // ---- Pilón: no se mueve (sus hilos los gestiona main.js: vallas que se rearman)
+      case 'pylon': {
+        this.angle += dt * 1.2;
+        const k = Math.exp(-8 * dt); this.vx *= k; this.vy *= k; // el retroceso de los golpes se apaga solo
+        break;
+      }
+
       // ---- Pozo Gravitacional: avanza muy lento (la atracción se aplica en main.js)
       case 'vortex': {
         tx = nx * this.speed; ty = ny * this.speed;
@@ -279,6 +433,7 @@ export class Enemy {
       }
     }
 
+    if (this.rage > 0) { this.rage -= dt; tx *= 1.3; ty *= 1.3; } // su pareja murió: se suelta con furia
     if (steer) {
       // Aceleración limitada: el knockback se disipa de forma natural
       const a = this.def.accel * dt;
@@ -314,6 +469,12 @@ export class Enemy {
       case 'vortex': this.drawVortex(c, t); break;
       default: this.drawBasic(c, t);
     }
+    if (this.wovenBy) { // enlazado por un Tejedor: -40 % de daño
+      polyPath(c, x, y, r + 6, 6, -t * 0.8);
+      c.globalAlpha = 0.7;
+      glowStroke(c, HILO_COLOR, 1.3, 0.3);
+      c.globalAlpha = 1;
+    }
     if (this.shield) {
       // escudo del Nexo sobre este enemigo
       polyPath(c, x, y, r + 7, 6, t * 1.5);
@@ -325,7 +486,7 @@ export class Enemy {
 
   drawBasic(c) {
     const { x, y, r } = this;
-    const col = this.hitFlash > 0.45 ? '#ffffff' : this.color;
+    const col = this.hitFlash > 0.45 ? '#ffffff' : this.stunT > 0 ? '#7f89a8' : this.color;
     polyPath(c, x, y, r, this.def.sides, this.angle);
     c.globalAlpha = 0.16 + this.hitFlash * 0.4;
     c.fillStyle = col; c.fill();
@@ -343,7 +504,32 @@ export class Enemy {
         }
         break;
       }
+      case 'pylon': {
+        polyPath(c, x, y, r * 0.5, 3, this.angle * 2);
+        glowStroke(c, col, 1.4);
+        c.beginPath(); c.arc(x, y, r + 5 + 2 * Math.sin(performance.now() / 200), 0, TAU);
+        c.globalAlpha = 0.5; glowStroke(c, HILO_COLOR, 1, 0.15); c.globalAlpha = 1;
+        break;
+      }
+      case 'thief': {
+        if (this.state !== 'flee' && this.gemTarget && !this.gemTarget.dead) { // marca la gema que persigue
+          const q = this.gemTarget;
+          c.globalAlpha = 0.5 + 0.3 * Math.sin(performance.now() / 90);
+          c.beginPath(); c.arc(q.x, q.y, 11, 0, TAU);
+          glowStroke(c, col, 1.2, 0.2);
+          c.globalAlpha = 1;
+        }
+        for (let i = 0; i < Math.min(6, this.loot); i++) { // botín: gemas que orbitan
+          const a = performance.now() / 200 + (i / Math.min(6, this.loot)) * TAU;
+          c.beginPath(); c.arc(x + Math.cos(a) * (r + 8), y + Math.sin(a) * (r + 8), 2.6, 0, TAU);
+          c.fillStyle = '#ffe45c'; c.fill();
+        }
+        if (this.state === 'flee') { c.beginPath(); c.arc(x, y, r + 16, 0, TAU); c.globalAlpha = 0.4; glowStroke(c, col, 1, 0.15); c.globalAlpha = 1; }
+        break;
+      }
+      case 'mirror':
       case 'shooter': {
+        if (this.type === 'mirror') { polyPath(c, x, y, r * 0.55, 4, this.angle + Math.PI / 4); glowStroke(c, col, 1.2, 0.2); }
         c.beginPath(); c.arc(x, y, r * 0.35, 0, TAU);
         c.fillStyle = col; c.globalAlpha = 0.6; c.fill(); c.globalAlpha = 1;
         c.beginPath();
@@ -368,8 +554,27 @@ export class Enemy {
         glowStroke(c, col, 1.2);
         break;
       }
+      case 'weaver': {
+        polyPath(c, x, y, r * 0.5, 3, -this.angle * 1.4);
+        glowStroke(c, col, 1.4);
+        if (this.state === 'cast' && this.targets) { // aviso: hilos tenues hacia las víctimas
+          c.globalAlpha = 0.35 + 0.35 * Math.sin(performance.now() / 40);
+          c.beginPath();
+          for (const q of this.targets) { c.moveTo(x, y); c.lineTo(q.x, q.y); }
+          c.setLineDash([6, 6]); c.strokeStyle = HILO_COLOR; c.lineWidth = 1.5; c.stroke(); c.setLineDash([]);
+          c.globalAlpha = 1;
+        }
+        break;
+      }
       case 'fast': {
         c.beginPath(); c.arc(x, y, 2.5, 0, TAU); c.fillStyle = '#fff'; c.fill();
+        if (this.partner) { // anclaje del hilo (Yunta)
+          c.beginPath(); c.arc(x, y, r + 4, 0, TAU);
+          c.globalAlpha = 0.8; glowStroke(c, HILO_COLOR, 1.4); c.globalAlpha = 1;
+        } else if (this.stunT > 0) { // desprogramado: cruz apagada
+          c.beginPath(); c.moveTo(x - 5, y - 5); c.lineTo(x + 5, y + 5); c.moveTo(x + 5, y - 5); c.lineTo(x - 5, y + 5);
+          c.strokeStyle = '#c9d2ee'; c.lineWidth = 1.5; c.stroke();
+        }
         break;
       }
     }
@@ -753,7 +958,7 @@ export class Boss {
 }
 
 // ---- Utilidades de dibujo compartidas por los jefes ----
-function drawBossSpawn(c, b, color) {
+export function drawBossSpawn(c, b, color) {
   if (b.spawnT <= 0) return 1;
   const k = 1 - b.spawnT / b.spawnMax;
   for (let i = 0; i < 3; i++) {
@@ -765,7 +970,7 @@ function drawBossSpawn(c, b, color) {
   return k * k;
 }
 
-function drawBossEye(c, t, x, y, r, eye, fast, color) {
+export function drawBossEye(c, t, x, y, r, eye, fast, color) {
   const pulse = 1 + Math.sin(t * (fast ? 16 : 6)) * 0.1;
   c.beginPath(); c.arc(x, y, r * 0.34 * pulse, 0, TAU);
   c.globalAlpha = 0.85; c.fillStyle = color; c.fill();
@@ -775,7 +980,7 @@ function drawBossEye(c, t, x, y, r, eye, fast, color) {
 }
 
 // Carril de embestida telegrafiado (franja + chevrons)
-function drawChargeLane(c, t, x, y, r, ang, color, light, p, blink) {
+export function drawChargeLane(c, t, x, y, r, ang, color, light, p, blink) {
   c.save();
   c.translate(x, y); c.rotate(ang);
   c.globalAlpha = (0.08 + 0.18 * blink) * (0.4 + p);

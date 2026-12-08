@@ -409,15 +409,15 @@ body.touch .combo-timer { margin: 6px auto 0; }
   #boss-bar { top: 70px; width: 80vw; }
   .ship-select { gap: 6px; }
   .ship-select { flex-wrap: nowrap; }
-  .ship-card { width: calc((100vw - 64px) / 3); min-width: 0; padding: 10px 5px 8px; }
+  .ship-card { width: calc((100vw - 64px) / 4); min-width: 0; padding: 10px 4px 8px; } /* 4 naves */
   .ship-card.sel::after { display: none; }
   .world-select { gap: 6px; flex-wrap: nowrap; }
-  .world-chip { min-width: 0; width: calc((100vw - 48px) / 2); padding: 5px 6px 6px; }
-  .wc-name { font-size: 10px; letter-spacing: .06em; }
-  .wc-info { font-size: 11px; }
+  .world-chip { min-width: 0; width: calc((100vw - 52px) / 3); padding: 5px 4px 6px; } /* 3 mundos */
+  .wc-name { font-size: 9px; letter-spacing: .03em; }
+  .wc-info { font-size: 10px; }
   .sc-icon { width: 40px; height: 40px; }
-  .sc-name { font-size: 10px; letter-spacing: .06em; }
-  .sc-stats, .sc-lock { font-size: 11px; }
+  .sc-name { font-size: 9px; letter-spacing: .03em; }
+  .sc-stats, .sc-lock { font-size: 10px; }
   .sc-lock svg { width: 14px; height: 14px; }
   body.touch #combo { top: 118px; }
 }
